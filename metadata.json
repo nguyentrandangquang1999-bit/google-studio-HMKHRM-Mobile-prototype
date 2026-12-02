@@ -1,0 +1,11 @@
+{
+  "name": "Remix Remix 2711: HRM Mobile App (Gồm vụ Huỷ \u0026 Thu hồi Huỷ đăng ký ca \u0026 Evidence Ticket) ",
+  "description": "Link cho Dev\n",
+  "requestFramePermissions": [
+    "geolocation",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
