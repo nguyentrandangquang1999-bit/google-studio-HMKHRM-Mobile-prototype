@@ -33,7 +33,9 @@ import {
   isAttachmentSubmissionEligible,
   isTimezoneAwareIsoTimestamp,
   isValidCommittedAttendanceStatus,
+  reconcileTicketItemsMonotonically,
   resolveEffectiveTravelWindow,
+  resolveTicketCardinalityModel,
   resolveTravelEligibilityFromEntities,
   validateEvidenceFile,
   validateExplanationSubmission,
@@ -116,6 +118,8 @@ export interface EnsureTravelTicketResponse {
 
 export interface UploadEvidenceRequest {
   ticketId: string;
+  /** Optional TicketItem ID for multi-item attachment ownership binding (F05 — backend CONTRACT_PENDING) */
+  ticketItemId?: string | null;
   employeeId: string;
   file: File | Blob;
   fileName?: string;
@@ -128,6 +132,8 @@ export interface UploadEvidenceRequest {
 export interface SubmitExplanationRequest {
   idempotencyKey: string;
   ticketId: string;
+  /** Optional TicketItem ID for multi-item tickets (Q03/F03; multi-item batch REST endpoint is CONTRACT_PENDING) */
+  itemId?: string;
   ticketType: string;
   employeeId: string;
   submissionMode: SubmissionMode;
@@ -159,6 +165,8 @@ export interface AuthoritativeTicketDetailResponse {
   resolutionPath?: "ATTENDANCE_CORRECTION" | "BACKDATED_LEAVE" | null;
   rawAttendanceFacts: RawAttendanceFacts;
   explanationItem?: AttendanceTicketItem | null;
+  /** F02/F04: Authoritative multi-item TicketItems list when present */
+  ticketItems?: AttendanceTicketItem[] | null;
   travelEligibility?: TravelEligibilityModel | null;
   decisionReadback?: TicketDecisionReadback | null;
   permissions: TicketPermissions;
@@ -191,6 +199,21 @@ export interface SubmitTravelClaimResponse {
   submittedSnapshot: SubmissionSnapshot;
 }
 
+export interface AuthorizedAttachmentBlobRequest {
+  attachmentId: string;
+  employeeId: string;
+  ticketId?: string | null;
+  ticketItemId?: string | null;
+}
+
+export interface AuthorizedAttachmentBlobResponse {
+  attachmentId: string;
+  blob: Blob;
+  fileName: string;
+  mimeType: string;
+  isMockSimulated?: boolean;
+}
+
 export interface IAttendanceEvidenceApiAdapter {
   readonly isMockMode: boolean;
   readonly contractStatus: "CONTRACT_PENDING" | "CONNECTED";
@@ -215,6 +238,14 @@ export interface IAttendanceEvidenceApiAdapter {
     ticketId: string,
     employeeId: string
   ): Promise<ApiResponse<AuthoritativeTicketDetailResponse>>;
+
+  /**
+   * R11-F10: Authorized submitted evidence retrieval separated from Draft Binary Ownership.
+   * Production HTTP contract remains CONTRACT_PENDING (never fabricates fake signed URLs).
+   */
+  getAuthorizedAttachmentBlob(
+    req: AuthorizedAttachmentBlobRequest
+  ): Promise<ApiResponse<AuthorizedAttachmentBlobResponse>>;
 
   getTravelEligibility(
     segmentId: string,
@@ -330,6 +361,9 @@ export class HttpAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
     const formData = new FormData();
     formData.append("file", req.file, fileName);
     formData.append("ticketId", req.ticketId);
+    if (req.ticketItemId) {
+      formData.append("ticketItemId", req.ticketItemId);
+    }
     formData.append("employeeId", req.employeeId);
     formData.append("localId", req.localId);
 
@@ -379,6 +413,7 @@ export class HttpAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
         method: "POST",
         headers: { "Idempotency-Key": req.idempotencyKey },
         body: JSON.stringify({
+          itemId: req.itemId ?? undefined,
           submissionMode: req.submissionMode,
           exceptionCategory: req.exceptionCategory,
           reason: req.reason,
@@ -429,6 +464,18 @@ export class HttpAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
       `/tickets/${encodeURIComponent(ticketId)}/travel-resolution`
     );
   }
+
+  async getAuthorizedAttachmentBlob(
+    _req: AuthorizedAttachmentBlobRequest
+  ): Promise<ApiResponse<AuthorizedAttachmentBlobResponse>> {
+    return {
+      ok: false,
+      httpStatus: 501,
+      errorCode: "CONTRACT_PENDING",
+      message:
+        "API truy xuất tệp bằng chứng đã nộp có phân quyền từ máy chủ hiện đang chờ hoàn thiện (CONTRACT_PENDING).",
+    };
+  }
 }
 
 export interface MockAdapterFaultConfig {
@@ -452,6 +499,7 @@ interface MockTicketRecord {
   violationType?: "GPS" | "WIFI" | "DEVICE";
   rawAttendanceFacts: RawAttendanceFacts;
   explanationItem?: AttendanceTicketItem | null;
+  ticketItems?: AttendanceTicketItem[] | null;
   travelEligibility?: TravelEligibilityModel | null;
   travelSubmittedSnapshot?: SubmissionSnapshot | null;
   travelResolution?: TravelResolutionReadback | null;
@@ -542,7 +590,16 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
   private committedAttendanceRegistry = new Map<string, CommittedAttendanceRecord>();
   private attachmentsRegistry = new Map<
     string,
-    { attachment: EvidenceAttachment; blobSize: number; hasBlob: boolean }
+    {
+      attachment: EvidenceAttachment;
+      blobSize: number;
+      hasBlob: boolean;
+      /** R11-F10: Authoritative mock server-side stored binary, independent of client Draft blobs */
+      blob?: Blob | null;
+      lockedToTicketId?: string | null;
+      lockedToItemId?: string | null;
+      accessRevokedOrExpired?: boolean;
+    }
   >();
   private ensureIdempotencyCache = new Map<string, IdempotencyCacheEntry<EnsureSecurityTicketResponse>>();
   private ensureTravelIdempotencyCache = new Map<string, IdempotencyCacheEntry<EnsureTravelTicketResponse>>();
@@ -802,6 +859,16 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
         },
       explanationItem:
         rec.explanationItem !== undefined ? rec.explanationItem : existing?.explanationItem ?? null,
+      ticketItems:
+        rec.ticketItems !== undefined
+          ? existing?.ticketItems && rec.ticketItems
+            ? reconcileTicketItemsMonotonically(
+                existing.ticketItems,
+                null,
+                rec.ticketItems
+              ) ?? rec.ticketItems
+            : rec.ticketItems
+          : existing?.ticketItems ?? null,
       travelEligibility:
         rec.travelEligibility !== undefined
           ? rec.travelEligibility
@@ -1849,7 +1916,78 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
         isMockSimulated: true,
       };
     }
-    if (ticket.status !== "PENDING" || ticket.explanationItem?.isImmutable) {
+    const cardinality = resolveTicketCardinalityModel(ticket.ticketItems);
+    if (cardinality.kind === "ITEMIZED_EMPTY_INVALID") {
+      return {
+        ok: false,
+        httpStatus: 422,
+        errorCode: "EMPTY_TICKET_ITEMS",
+        message: "Phiếu chưa có mục giải trình hợp lệ từ hệ thống (EMPTY_TICKET_ITEMS).",
+        isMockSimulated: true,
+      };
+    }
+    const isItemizedTicket = cardinality.isItemized;
+    const requestedItemId = req.ticketItemId?.trim() || null;
+
+    // F05 + R11-F08: Validate item-level ownership binding on upload when itemized or itemId supplied
+    if (requestedItemId) {
+      for (const [otherTid, otherRec] of this.tickets.entries()) {
+        if (
+          otherTid !== req.ticketId &&
+          (otherRec.ticketItems?.some((it) => it.itemId === requestedItemId) ||
+            otherRec.explanationItem?.itemId === requestedItemId)
+        ) {
+          return {
+            ok: false,
+            httpStatus: 422,
+            errorCode: "ITEM_TICKET_MISMATCH",
+            message: "Mục giải trình không thuộc phiếu đang thao tác.",
+            isMockSimulated: true,
+          };
+        }
+      }
+      if (isItemizedTicket) {
+        const targetItem = cardinality.items.find(
+          (it) => it.itemId === requestedItemId
+        );
+        if (!targetItem) {
+          return {
+            ok: false,
+            httpStatus: 404,
+            errorCode: "ITEM_NOT_FOUND",
+            message: `Không tìm thấy mục giải trình ${requestedItemId} trong phiếu ${req.ticketId}.`,
+            isMockSimulated: true,
+          };
+        }
+        if (targetItem.isImmutable || targetItem.submissionState === "SUBMITTED") {
+          return {
+            ok: false,
+            httpStatus: 409,
+            errorCode: "ITEM_ALREADY_SUBMITTED",
+            message: "Mục giải trình đã gửi và khóa, không thể tải thêm bằng chứng.",
+            isMockSimulated: true,
+          };
+        }
+      }
+    } else if (isItemizedTicket) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        errorCode: "ITEM_ID_REQUIRED",
+        message: "Phiếu có danh sách mục giải trình yêu cầu chỉ định rõ mục khi tải bằng chứng.",
+        isMockSimulated: true,
+      };
+    }
+
+    const hasMutableTicketItem =
+      isItemizedTicket &&
+      cardinality.items.some(
+        (it) => !it.isImmutable && it.submissionState !== "SUBMITTED"
+      );
+    if (
+      ticket.status !== "PENDING" ||
+      (ticket.explanationItem?.isImmutable && !hasMutableTicketItem)
+    ) {
       return {
         ok: false,
         httpStatus: 409,
@@ -1878,6 +2016,7 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
       localId: req.localId,
       attachmentId,
       ticketId: req.ticketId,
+      ticketItemId: requestedItemId,
       employeeId: req.employeeId,
       fileName,
       mimeType,
@@ -1891,11 +2030,19 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
       isMockSimulated: true,
     };
 
-    // Register attachment in authoritative mock server registry (B02)
+    // Register attachment + uploaded binary in authoritative mock server registry (B02 + F05 + R11-F10)
+    const storedServerBlob =
+      req.file instanceof Blob && req.file.size > 0
+        ? req.file.slice(0, req.file.size, mimeType || req.file.type)
+        : null;
     this.attachmentsRegistry.set(attachmentId, {
       attachment: { ...attachment },
       blobSize: fileSize,
-      hasBlob: true,
+      hasBlob: Boolean(storedServerBlob) || fileSize > 0,
+      blob: storedServerBlob,
+      lockedToTicketId: null,
+      lockedToItemId: null,
+      accessRevokedOrExpired: false,
     });
 
     return { ok: true, httpStatus: 201, data: attachment, isMockSimulated: true };
@@ -1904,7 +2051,8 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
   private validateAuthoritativeAttachments(
     attachments: EvidenceAttachment[],
     ticketId: string,
-    employeeId: string
+    employeeId: string,
+    expectedTicketItemId?: string | null
   ): ApiErrorResult | null {
     for (const att of attachments) {
       if (!att.attachmentId) {
@@ -1944,6 +2092,51 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
           isMockSimulated: true,
         };
       }
+      // F05: Immutable submitted snapshot ownership lock — cannot rebind an already-attached file
+      if (
+        registered.attachment.uploadState === "ATTACHED_TO_SUBMISSION" ||
+        (registered.lockedToItemId &&
+          registered.lockedToItemId !== (expectedTicketItemId || null))
+      ) {
+        return {
+          ok: false,
+          httpStatus: 409,
+          errorCode: "ATTACHMENT_ALREADY_BOUND",
+          message: "Bằng chứng này đã thuộc một bản gửi cố định và không thể gán sang mục khác.",
+          isMockSimulated: true,
+        };
+      }
+      // F05: Authoritative per-item attachment binding check (NEVER trust client-mutated metadata)
+      const registeredItemId = registered.attachment.ticketItemId ?? null;
+      if (expectedTicketItemId) {
+        if (registeredItemId !== expectedTicketItemId) {
+          return {
+            ok: false,
+            httpStatus: 422,
+            errorCode: "ATTACHMENT_ITEM_MISMATCH",
+            message:
+              "Bằng chứng đính kèm thuộc mục giải trình khác, không thể sử dụng cho mục hiện tại.",
+            isMockSimulated: true,
+          };
+        }
+        if (att.ticketItemId && att.ticketItemId !== registeredItemId) {
+          return {
+            ok: false,
+            httpStatus: 422,
+            errorCode: "ATTACHMENT_ITEM_MISMATCH",
+            message: "Thông tin mục giải trình của tệp bằng chứng không khớp bản ghi máy chủ.",
+            isMockSimulated: true,
+          };
+        }
+      } else if (registeredItemId !== null) {
+        return {
+          ok: false,
+          httpStatus: 422,
+          errorCode: "ATTACHMENT_ITEM_MISMATCH",
+          message: "Bằng chứng này được gán cho mục giải trình cụ thể, không khớp phiếu đơn.",
+          isMockSimulated: true,
+        };
+      }
       if (registered.attachment.uploadState !== "SERVER_VALIDATED") {
         return {
           ok: false,
@@ -1976,6 +2169,7 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
     await this.delay();
     this.logCall("submitExplanation", {
       ticketId: req.ticketId,
+      itemId: req.itemId ?? null,
       mode: req.submissionMode,
       idempotencyKey: req.idempotencyKey,
     });
@@ -2002,9 +2196,11 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
       };
     }
 
-    const expTargetId = req.ticketId;
+    const normalizedItemId = req.itemId?.trim() || undefined;
+    const expTargetId = normalizedItemId ? `${req.ticketId}::${normalizedItemId}` : req.ticketId;
     const expFingerprint = JSON.stringify({
       ticketId: req.ticketId,
+      itemId: normalizedItemId ?? null,
       ticketType: req.ticketType ?? null,
       submissionMode: req.submissionMode,
       exceptionCategory: req.exceptionCategory ?? null,
@@ -2096,7 +2292,103 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
       };
     }
 
-    if (ticket.explanationItem?.isImmutable) {
+    // F03 + R11-F08: Unified TicketItem cardinality & strict identity guard
+    const cardinality = resolveTicketCardinalityModel(ticket.ticketItems);
+    if (cardinality.kind === "ITEMIZED_EMPTY_INVALID") {
+      return {
+        ok: false,
+        httpStatus: 422,
+        errorCode: "EMPTY_TICKET_ITEMS",
+        message: "Phiếu chưa có mục giải trình hợp lệ từ hệ thống (EMPTY_TICKET_ITEMS).",
+        isMockSimulated: true,
+      };
+    }
+    const isItemizedTicket = cardinality.isItemized;
+    let targetMultiItem: AttendanceTicketItem | null = null;
+
+    if (normalizedItemId) {
+      // Check if normalizedItemId belongs to a DIFFERENT ticket first
+      for (const [otherTid, otherRec] of this.tickets.entries()) {
+        if (
+          otherTid !== req.ticketId &&
+          (otherRec.ticketItems?.some((it) => it.itemId === normalizedItemId) ||
+            otherRec.explanationItem?.itemId === normalizedItemId)
+        ) {
+          return {
+            ok: false,
+            httpStatus: 422,
+            errorCode: "ITEM_TICKET_MISMATCH",
+            message: `Mục giải trình ${normalizedItemId} thuộc phiếu khác (${otherTid}), không thuộc phiếu ${req.ticketId}.`,
+            isMockSimulated: true,
+          };
+        }
+      }
+
+      if (isItemizedTicket) {
+        const matched =
+          cardinality.items.find((it) => it.itemId === normalizedItemId) || null;
+        if (!matched) {
+          return {
+            ok: false,
+            httpStatus: 404,
+            errorCode: "ITEM_NOT_FOUND",
+            message: `Không tìm thấy mục giải trình ${normalizedItemId} trong phiếu ${req.ticketId}.`,
+            isMockSimulated: true,
+          };
+        }
+        if (matched.ticketId && matched.ticketId !== req.ticketId) {
+          return {
+            ok: false,
+            httpStatus: 422,
+            errorCode: "ITEM_TICKET_MISMATCH",
+            message: `Mục giải trình ${normalizedItemId} không khớp mã phiếu ${req.ticketId}.`,
+            isMockSimulated: true,
+          };
+        }
+        if (matched.isImmutable || matched.submissionState === "SUBMITTED") {
+          return {
+            ok: false,
+            httpStatus: 409,
+            errorCode: "ITEM_ALREADY_SUBMITTED",
+            message: "Mục giải trình này đã được gửi trước đó và đã khóa bất biến.",
+            isMockSimulated: true,
+          };
+        }
+        targetMultiItem = matched;
+      } else {
+        // Legacy single-item ticket: if caller passed an explicit itemId that doesn't match, REJECT (no silent fallback)
+        if (ticket.explanationItem?.itemId === normalizedItemId) {
+          if (
+            ticket.explanationItem.isImmutable ||
+            ticket.explanationItem.submissionState === "SUBMITTED"
+          ) {
+            return {
+              ok: false,
+              httpStatus: 409,
+              errorCode: "ITEM_ALREADY_SUBMITTED",
+              message: "Mục giải trình này đã được gửi trước đó và đã khóa bất biến.",
+              isMockSimulated: true,
+            };
+          }
+        } else {
+          return {
+            ok: false,
+            httpStatus: 404,
+            errorCode: "ITEM_NOT_FOUND",
+            message: `Không tìm thấy mục giải trình ${normalizedItemId} trong phiếu ${req.ticketId}.`,
+            isMockSimulated: true,
+          };
+        }
+      }
+    } else if (isItemizedTicket) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        errorCode: "ITEM_ID_REQUIRED",
+        message: "Phiếu có danh sách mục giải trình yêu cầu chỉ định mã mục hợp lệ khi gửi.",
+        isMockSimulated: true,
+      };
+    } else if (ticket.explanationItem?.isImmutable) {
       return {
         ok: false,
         httpStatus: 409,
@@ -2118,9 +2410,11 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
       };
     }
 
+    const expectedAttachmentItemId = targetMultiItem ? targetMultiItem.itemId : null;
     const validation = validateExplanationSubmission({
       ticketType: effectiveTicketType,
       ticketId: req.ticketId,
+      ticketItemId: expectedAttachmentItemId,
       employeeId: req.employeeId,
       submissionMode: req.submissionMode,
       exceptionCategory: req.exceptionCategory,
@@ -2143,25 +2437,31 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
       };
     }
 
-    // B02: Verify attachments against authoritative server registry (NEVER trust client attachment metadata)
+    // B02 + F05: Verify attachments against authoritative server registry (NEVER trust client attachment metadata)
     if (req.submissionMode === "EVIDENCE_EXCEPTION") {
       const regErr = this.validateAuthoritativeAttachments(
         req.attachments,
         req.ticketId,
-        req.employeeId
+        req.employeeId,
+        expectedAttachmentItemId
       );
       if (regErr) {
         return regErr;
       }
       const validAtts = req.attachments.every((a) =>
-        isAttachmentSubmissionEligible(a, req.ticketId, req.employeeId)
+        isAttachmentSubmissionEligible(
+          a,
+          req.ticketId,
+          req.employeeId,
+          expectedAttachmentItemId
+        )
       );
       if (!validAtts) {
         return {
           ok: false,
           httpStatus: 422,
           errorCode: "ATTACHMENT_NOT_VALIDATED",
-          message: "Tệp bằng chứng chưa đạt SERVER_VALIDATED hoặc sai mã phiếu.",
+          message: "Tệp bằng chứng chưa đạt SERVER_VALIDATED hoặc sai mã phiếu/mục giải trình.",
           isMockSimulated: true,
         };
       }
@@ -2169,14 +2469,42 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
 
     const nowIso = new Date().toISOString();
     this.seq += 1;
-    const itemId = `ITEM-MOCK-${this.seq}`;
+    const itemId = targetMultiItem ? targetMultiItem.itemId : `ITEM-MOCK-${this.seq}`;
+    // R11-F10: Submitted snapshot attachments transition to ATTACHED_TO_SUBMISSION,
+    // strip draft-owned localBlobKey & transient blob: previewUrl, and rely on authoritative retrieval.
     const attachedFiles: EvidenceAttachment[] =
       req.submissionMode === "EVIDENCE_EXCEPTION"
         ? req.attachments.map((a) => ({
             ...a,
+            ticketItemId: targetMultiItem ? targetMultiItem.itemId : a.ticketItemId ?? null,
             uploadState: "ATTACHED_TO_SUBMISSION",
+            localBlobKey: undefined,
+            previewUrl: a.previewUrl?.startsWith("blob:") ? undefined : a.previewUrl,
+            isMockSimulated: true,
           }))
         : [];
+
+    // F05 + R11-F10: Lock submitted attachments in authoritative mock server registry
+    if (req.submissionMode === "EVIDENCE_EXCEPTION") {
+      for (const att of attachedFiles) {
+        if (!att.attachmentId) continue;
+        const reg = this.attachmentsRegistry.get(att.attachmentId);
+        if (reg) {
+          reg.attachment = {
+            ...reg.attachment,
+            ticketItemId: targetMultiItem ? targetMultiItem.itemId : reg.attachment.ticketItemId ?? null,
+            uploadState: "ATTACHED_TO_SUBMISSION",
+            localBlobKey: undefined,
+            previewUrl: reg.attachment.previewUrl?.startsWith("blob:")
+              ? undefined
+              : reg.attachment.previewUrl,
+            isMockSimulated: true,
+          };
+          reg.lockedToTicketId = req.ticketId;
+          reg.lockedToItemId = itemId;
+        }
+      }
+    }
 
     const snapshot: SubmissionSnapshot = {
       submissionMode: req.submissionMode,
@@ -2205,6 +2533,7 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
       : "NOT_ELIGIBLE_REASON_ONLY";
 
     const item: AttendanceTicketItem = {
+      ...(targetMultiItem || {}),
       itemId,
       ticketId: req.ticketId,
       idempotencyKey: req.idempotencyKey,
@@ -2220,7 +2549,19 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
         snapshot.resolutionBranchCommitted === "ATTENDANCE_EXCEPTION_CONFIRMED" ? nowIso : null,
     };
 
-    ticket.explanationItem = item;
+    if (targetMultiItem && Array.isArray(ticket.ticketItems)) {
+      ticket.ticketItems = ticket.ticketItems.map((it) =>
+        it.itemId === targetMultiItem!.itemId ? item : it
+      );
+      const allItemsSubmitted = ticket.ticketItems.every(
+        (it) => it.isImmutable || it.submissionState === "SUBMITTED"
+      );
+      if (allItemsSubmitted) {
+        ticket.explanationItem = item;
+      }
+    } else {
+      ticket.explanationItem = item;
+    }
     // OB-08 & C01: Only EVIDENCE_EXCEPTION with explicit confirmation commits ATTENDANCE_CORRECTION.
     // REASON_ONLY NEVER sets resolutionPath = ATTENDANCE_CORRECTION.
     if (
@@ -2232,7 +2573,7 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
     }
 
     const resp: SubmitExplanationResponse = {
-      itemId,
+      itemId: item.itemId,
       ticketId: req.ticketId,
       submissionState: "SUBMITTED",
       isImmutable: true,
@@ -2304,12 +2645,143 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
         resolutionPath: rec.resolutionPath ?? null,
         rawAttendanceFacts: rec.rawAttendanceFacts,
         explanationItem: rec.explanationItem ?? null,
+        ticketItems: rec.ticketItems
+          ? rec.ticketItems.map((it) => ({ ...it }))
+          : null,
         travelEligibility: rec.travelEligibility ?? null,
         decisionReadback: rec.decisionReadback ?? null,
         permissions: this.computePermissions(rec),
       },
       isMockSimulated: true,
     };
+  }
+
+  /**
+   * R11-F10: Authoritative mock server retrieval for submitted evidence attachments.
+   * Enforces employee, ticket, TicketItem ownership, and expiry checks independently of
+   * client Draft Blob storage so submitted evidence previews cleanly after Draft cleanup.
+   */
+  async getAuthorizedAttachmentBlob(
+    req: AuthorizedAttachmentBlobRequest
+  ): Promise<ApiResponse<AuthorizedAttachmentBlobResponse>> {
+    await this.delay();
+    this.logCall("getAuthorizedAttachmentBlob", {
+      attachmentId: req.attachmentId,
+      ticketId: req.ticketId ?? null,
+      ticketItemId: req.ticketItemId ?? null,
+    });
+
+    if (this.isOffline()) {
+      return {
+        ok: false,
+        httpStatus: 0,
+        errorCode: "NETWORK_ERROR",
+        message: "Mất kết nối mạng khi tải nội dung tệp bằng chứng đã nộp.",
+        isNetworkError: true,
+        isMockSimulated: true,
+      };
+    }
+
+    const reg = this.attachmentsRegistry.get(req.attachmentId);
+    if (!reg) {
+      return {
+        ok: false,
+        httpStatus: 404,
+        errorCode: "ATTACHMENT_NOT_FOUND",
+        message: "Không tìm thấy tệp bằng chứng trên hệ thống.",
+        isMockSimulated: true,
+      };
+    }
+
+    if (reg.attachment.employeeId !== req.employeeId) {
+      return {
+        ok: false,
+        httpStatus: 403,
+        errorCode: "UNAUTHORIZED_OWNER",
+        message: "Bạn không có quyền truy cập tệp bằng chứng này.",
+        isMockSimulated: true,
+      };
+    }
+
+    if (req.ticketId && reg.attachment.ticketId && reg.attachment.ticketId !== req.ticketId) {
+      return {
+        ok: false,
+        httpStatus: 403,
+        errorCode: "TICKET_SCOPE_MISMATCH",
+        message: "Tệp bằng chứng không thuộc phiếu đang xem.",
+        isMockSimulated: true,
+      };
+    }
+
+    if (
+      req.ticketItemId &&
+      reg.attachment.ticketItemId &&
+      reg.attachment.ticketItemId !== req.ticketItemId
+    ) {
+      return {
+        ok: false,
+        httpStatus: 403,
+        errorCode: "TICKET_SCOPE_MISMATCH",
+        message: "Tệp bằng chứng không thuộc mục giải trình đang xem.",
+        isMockSimulated: true,
+      };
+    }
+
+    const expiresAtMs = reg.attachment.authorizedAccessExpiresAt
+      ? Date.parse(reg.attachment.authorizedAccessExpiresAt)
+      : NaN;
+    if (
+      reg.accessRevokedOrExpired ||
+      reg.attachment.accessExpired ||
+      (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now())
+    ) {
+      return {
+        ok: false,
+        httpStatus: 410,
+        errorCode: "ACCESS_EXPIRED",
+        message: "Quyền truy cập tệp bằng chứng đã hết hạn.",
+        isMockSimulated: true,
+      };
+    }
+
+    if (!reg.blob || !(reg.blob instanceof Blob) || reg.blob.size <= 0) {
+      return {
+        ok: false,
+        httpStatus: 404,
+        errorCode: "ATTACHMENT_BINARY_UNAVAILABLE",
+        message: "Dữ liệu tệp bằng chứng đã nộp hiện không khả dụng.",
+        isMockSimulated: true,
+      };
+    }
+
+    return {
+      ok: true,
+      httpStatus: 200,
+      data: {
+        attachmentId: req.attachmentId,
+        blob: reg.blob,
+        fileName: reg.attachment.fileName,
+        mimeType: reg.attachment.mimeType,
+        isMockSimulated: true,
+      },
+      isMockSimulated: true,
+    };
+  }
+
+  /** QA helper (R11-F10): simulate expired/revoked access or missing submitted binary on mock server */
+  public setAttachmentAccessStateForQa(
+    attachmentId: string,
+    opts: { expired?: boolean; clearBinary?: boolean }
+  ): void {
+    const reg = this.attachmentsRegistry.get(attachmentId);
+    if (!reg) return;
+    if (opts.expired !== undefined) {
+      reg.accessRevokedOrExpired = opts.expired;
+      reg.attachment.accessExpired = opts.expired;
+    }
+    if (opts.clearBinary) {
+      reg.blob = null;
+    }
   }
 
   async getTravelEligibility(
@@ -2693,8 +3165,31 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
           ? req.incidentAttachments.map((a) => ({
               ...a,
               uploadState: "ATTACHED_TO_SUBMISSION" as const,
+              localBlobKey: undefined,
+              previewUrl: a.previewUrl?.startsWith("blob:") ? undefined : a.previewUrl,
+              isMockSimulated: true,
             }))
           : [];
+
+        if (req.hasIncident) {
+          for (const att of attached) {
+            if (!att.attachmentId) continue;
+            const reg = this.attachmentsRegistry.get(att.attachmentId);
+            if (reg) {
+              reg.attachment = {
+                ...reg.attachment,
+                uploadState: "ATTACHED_TO_SUBMISSION",
+                localBlobKey: undefined,
+                previewUrl: reg.attachment.previewUrl?.startsWith("blob:")
+                  ? undefined
+                  : reg.attachment.previewUrl,
+                isMockSimulated: true,
+              };
+              reg.lockedToTicketId = req.ticketId;
+              reg.lockedToItemId = `TRV-ITEM-MOCK-${this.seq}`;
+            }
+          }
+        }
 
         const snapshot: SubmissionSnapshot = {
           submissionMode: req.hasIncident ? "EVIDENCE_EXCEPTION" : "REASON_ONLY",
@@ -2822,9 +3317,17 @@ export class MockAttendanceEvidenceApiAdapter implements IAttendanceEvidenceApiA
   }
 }
 
+export interface OfflineRetryItemResult {
+  itemId: string;
+  status: "SUBMITTED" | "SYNCED_ALREADY_SUBMITTED" | "FAILED";
+  errorCode?: string;
+  message?: string;
+}
+
 export interface OfflineRetryResult {
   status:
     | "SUBMITTED"
+    | "PARTIALLY_SUBMITTED"
     | "SYNCED_ALREADY_SUBMITTED"
     | "STOPPED_TICKET_TERMINAL_OR_CANCELLED"
     | "STOPPED_PERIOD_LOCKED"
@@ -2836,6 +3339,7 @@ export interface OfflineRetryResult {
   stepsExecuted: string[];
   submittedResponse?: SubmitExplanationResponse | SubmitTravelClaimResponse;
   authoritativeDetail?: AuthoritativeTicketDetailResponse;
+  itemResults?: OfflineRetryItemResult[];
 }
 
 /**
@@ -3006,7 +3510,26 @@ export async function runOfflineDraftRevalidationAndRetry(params: {
 
   // Step 7: Revalidate submission status (cross-device already submitted)
   stepsExecuted.push("7_REVALIDATE_SUBMISSION_STATUS");
-  if (draft.draftType === "ATTENDANCE_EXPLANATION" && detail.explanationItem?.isImmutable) {
+  const isMultiItemDraft =
+    draft.draftType === "ATTENDANCE_EXPLANATION" &&
+    Array.isArray(draft.payload.items) &&
+    draft.payload.items.length > 0;
+  if (isMultiItemDraft && Array.isArray(detail.ticketItems) && detail.ticketItems.length > 0) {
+    const allDraftItemsAlreadySubmitted = draft.payload.items!.every((di) => {
+      const auth = detail.ticketItems!.find((it) => it.itemId === di.itemId);
+      return Boolean(auth && (auth.isImmutable || auth.submissionState === "SUBMITTED"));
+    });
+    if (allDraftItemsAlreadySubmitted) {
+      await offlineDraftStore.deleteDraftWithBlobs(draft.draftKey);
+      return {
+        status: "SYNCED_ALREADY_SUBMITTED",
+        ticketId,
+        authoritativeDetail: detail,
+        message: "Tất cả mục giải trình đã được gửi trước đó. Đã đồng bộ bản ghi chính thức.",
+        stepsExecuted,
+      };
+    }
+  } else if (draft.draftType === "ATTENDANCE_EXPLANATION" && detail.explanationItem?.isImmutable) {
     await offlineDraftStore.deleteDraftWithBlobs(draft.draftKey);
     return {
       status: "SYNCED_ALREADY_SUBMITTED",
@@ -3135,6 +3658,244 @@ export async function runOfflineDraftRevalidationAndRetry(params: {
         stepsExecuted,
       };
     }
+  }
+
+  // F01 + F02: Multi-item offline draft sequential upload, submit, and partial-commit reconciliation
+  if (isMultiItemDraft) {
+    stepsExecuted.push("9_UPLOAD_AND_VALIDATE_EVIDENCE");
+    stepsExecuted.push("10_SUBMIT_WITH_IDEMPOTENCY");
+    stepsExecuted.push("11_READ_AUTHORITATIVE_RESULT");
+
+    const itemResults: OfflineRetryItemResult[] = [];
+    const remainingItems: NonNullable<OfflineDraftRecord["payload"]["items"]> = [];
+    let lastSuccessResp: SubmitExplanationResponse | undefined;
+    let submittedCount = 0;
+    let syncedCount = 0;
+
+    for (const draftItem of draft.payload.items!) {
+      const authItem = detail.ticketItems?.find((it) => it.itemId === draftItem.itemId);
+      if (authItem && (authItem.isImmutable || authItem.submissionState === "SUBMITTED")) {
+        syncedCount += 1;
+        itemResults.push({
+          itemId: draftItem.itemId,
+          status: "SYNCED_ALREADY_SUBMITTED",
+          message: "Mục giải trình đã được gửi trước đó.",
+        });
+        for (const att of draftItem.attachments || []) {
+          if (att.localBlobKey) await offlineDraftStore.deleteBlob(att.localBlobKey);
+        }
+        continue;
+      }
+
+      const itemValidatedAttachments: EvidenceAttachment[] = [];
+      let uploadErr: { code: string; message: string; isNetwork?: boolean } | null = null;
+
+      if (draftItem.submissionMode === "EVIDENCE_EXCEPTION") {
+        for (const att of draftItem.attachments || []) {
+          if (
+            isAttachmentSubmissionEligible(
+              att,
+              ticketId,
+              params.authenticatedEmployeeId,
+              draftItem.itemId
+            )
+          ) {
+            itemValidatedAttachments.push(att);
+            continue;
+          }
+
+          const storedBlob = att.localBlobKey
+            ? await offlineDraftStore.getBlob(att.localBlobKey)
+            : null;
+          if (!storedBlob || !(storedBlob.blob instanceof Blob) || storedBlob.blob.size <= 0) {
+            uploadErr = {
+              code: "MISSING_LOCAL_BLOB",
+              message:
+                "Không tìm thấy dữ liệu tệp gốc trên thiết bị. Vui lòng chọn lại tệp bằng chứng cho mục này.",
+            };
+            break;
+          }
+
+          const uploadRes = await params.adapter.uploadEvidence({
+            ticketId,
+            ticketItemId: draftItem.itemId,
+            employeeId: params.authenticatedEmployeeId,
+            localId: att.localId,
+            previewUrl: att.previewUrl,
+            file: storedBlob.blob,
+            fileName: storedBlob.fileName || att.fileName,
+            mimeType: storedBlob.mimeType || att.mimeType,
+          });
+
+          if (isApiError(uploadRes)) {
+            uploadErr = {
+              code: uploadRes.errorCode,
+              message: uploadRes.message,
+              isNetwork: uploadRes.isNetworkError,
+            };
+            break;
+          }
+          if (uploadRes.data.uploadState !== "SERVER_VALIDATED") {
+            uploadErr = {
+              code: "ATTACHMENT_NOT_VALIDATED",
+              message: "Tệp bằng chứng chưa hoàn tất xác thực máy chủ.",
+            };
+            break;
+          }
+          itemValidatedAttachments.push({
+            ...uploadRes.data,
+            localBlobKey: att.localBlobKey,
+          });
+        }
+      }
+
+      if (uploadErr) {
+        itemResults.push({
+          itemId: draftItem.itemId,
+          status: "FAILED",
+          errorCode: uploadErr.code,
+          message: uploadErr.message,
+        });
+        remainingItems.push({
+          ...draftItem,
+          status: uploadErr.isNetwork ? "WAITING_TO_SEND" : "FAILED",
+          lastErrorCode: uploadErr.code,
+          lastErrorMessage: uploadErr.message,
+        });
+        continue;
+      }
+
+      const subRes = await params.adapter.submitExplanation({
+        idempotencyKey: draftItem.idempotencyKey,
+        ticketId,
+        itemId: draftItem.itemId,
+        ticketType: detail.ticketType || params.ticketTypeHint || "forgot_in",
+        employeeId: params.authenticatedEmployeeId,
+        submissionMode: draftItem.submissionMode,
+        exceptionCategory:
+          draftItem.submissionMode === "EVIDENCE_EXCEPTION"
+            ? draftItem.exceptionCategory
+            : undefined,
+        reason: draftItem.reason,
+        attachments: itemValidatedAttachments,
+        resolutionBranchCommitment:
+          detail.ticketType === "missing_both" &&
+          draftItem.submissionMode === "EVIDENCE_EXCEPTION" &&
+          draft.payload.branchCommitmentConfirmed
+            ? "ATTENDANCE_EXCEPTION_CONFIRMED"
+            : null,
+      });
+
+      if (isApiError(subRes)) {
+        if (
+          subRes.errorCode === "ITEM_ALREADY_SUBMITTED" ||
+          subRes.errorCode === "ALREADY_SUBMITTED"
+        ) {
+          syncedCount += 1;
+          itemResults.push({
+            itemId: draftItem.itemId,
+            status: "SYNCED_ALREADY_SUBMITTED",
+            message: "Mục giải trình đã được gửi trước đó.",
+          });
+          for (const att of draftItem.attachments || []) {
+            if (att.localBlobKey) await offlineDraftStore.deleteBlob(att.localBlobKey);
+          }
+          continue;
+        }
+        itemResults.push({
+          itemId: draftItem.itemId,
+          status: "FAILED",
+          errorCode: subRes.errorCode,
+          message: subRes.message,
+        });
+        remainingItems.push({
+          ...draftItem,
+          attachments:
+            draftItem.submissionMode === "EVIDENCE_EXCEPTION" &&
+            itemValidatedAttachments.length > 0
+              ? itemValidatedAttachments
+              : draftItem.attachments,
+          status: subRes.isNetworkError ? "WAITING_TO_SEND" : "FAILED",
+          lastErrorCode: subRes.errorCode,
+          lastErrorMessage: subRes.message,
+        });
+        continue;
+      }
+
+      submittedCount += 1;
+      lastSuccessResp = subRes.data;
+      itemResults.push({
+        itemId: draftItem.itemId,
+        status: "SUBMITTED",
+        message: "Đã gửi mục giải trình thành công.",
+      });
+      for (const att of draftItem.attachments || []) {
+        if (att.localBlobKey) await offlineDraftStore.deleteBlob(att.localBlobKey);
+      }
+    }
+
+    const refreshedDetailRes = await params.adapter.getTicketDetail(
+      ticketId,
+      params.authenticatedEmployeeId
+    );
+    const refreshedDetail = refreshedDetailRes.ok ? refreshedDetailRes.data : detail;
+
+    if (remainingItems.length === 0) {
+      stepsExecuted.push("12_CLEANUP_CONFIRMED_DRAFT");
+      await offlineDraftStore.deleteDraftWithBlobs(draft.draftKey);
+      return {
+        status: submittedCount > 0 ? "SUBMITTED" : "SYNCED_ALREADY_SUBMITTED",
+        ticketId,
+        submittedResponse: lastSuccessResp,
+        authoritativeDetail: refreshedDetail,
+        itemResults,
+        message:
+          submittedCount > 0
+            ? `Đã gửi lại thành công ${submittedCount} mục giải trình.`
+            : "Tất cả mục giải trình đã được đồng bộ từ hệ thống.",
+        stepsExecuted,
+      };
+    }
+
+    // Keep ONLY failed/unsubmitted items in the persisted draft (never retain committed items!)
+    const remainingBlobKeys = Array.from(
+      new Set(
+        remainingItems.flatMap((it) =>
+          (it.attachments || [])
+            .map((a) => a.localBlobKey)
+            .filter((k): k is string => Boolean(k))
+        )
+      )
+    );
+    const firstFailed = remainingItems[0];
+    await offlineDraftStore.saveDraft({
+      ...draft,
+      status: remainingItems.some((it) => it.status === "FAILED")
+        ? "FAILED"
+        : "WAITING_TO_SEND",
+      retryCount: draft.retryCount + 1,
+      lastErrorCode: firstFailed?.lastErrorCode,
+      lastErrorMessage: firstFailed?.lastErrorMessage,
+      localBlobKeys: remainingBlobKeys,
+      payload: {
+        ...draft.payload,
+        attachments: [],
+        items: remainingItems,
+      },
+    });
+
+    const anySucceeded = submittedCount + syncedCount > 0;
+    return {
+      status: anySucceeded ? "PARTIALLY_SUBMITTED" : "FAILED_RETRYABLE",
+      ticketId,
+      submittedResponse: lastSuccessResp,
+      authoritativeDetail: refreshedDetail,
+      itemResults,
+      message: anySucceeded
+        ? `Đã gửi thành công ${submittedCount + syncedCount} mục; còn ${remainingItems.length} mục chưa gửi thành công.`
+        : firstFailed?.lastErrorMessage || "Gửi lại bản nháp nhiều mục thất bại.",
+      stepsExecuted,
+    };
   }
 
   // Step 9: Upload & Server-Validate Evidence from REAL stored Blob (NO metadata-only fallback!)

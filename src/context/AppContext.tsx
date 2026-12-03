@@ -1,10 +1,11 @@
-import React, { createContext, useContext, useState, useMemo, useEffect, ReactNode } from "react";
+import React, { createContext, useContext, useState, useMemo, useEffect, useRef, ReactNode } from "react";
 import { format } from "date-fns";
 import { QaScenario, QaDiagnosticResult } from "@/types/qaNotification";
 import {
   AttendanceTicketItem,
   BackendDeviationCode,
   CheckInCommitOutcome,
+  DraftCleanupResult,
   EmployeeResolutionIntent,
   EvidenceAttachment,
   ExceptionCategory,
@@ -14,16 +15,21 @@ import {
   SubmissionMode,
   SystemClosureClassification,
   TicketDecisionReadback,
+  TicketItemViolationType,
   TicketPermissions,
+  TimeDeviationContext,
   TravelComponentClaim,
   TravelEligibilityModel,
   TravelIncidentCategory,
   TravelResolutionReadback,
 } from "@/types/attendanceEvidence";
+import { EMPLOYEE_COPY } from "@/lib/attendancePresentationLabels";
 import {
   buildBoundDraftKey,
   isValidCommittedAttendanceStatus,
+  reconcileTicketItemsMonotonically,
   resolveEffectiveTravelWindow,
+  resolveTicketCardinalityModel,
   validateExplanationSubmission,
   validateTravelClaim,
 } from "@/lib/evidenceValidation";
@@ -229,6 +235,12 @@ export type AttendanceTicket = {
   rawAttendanceFacts?: RawAttendanceFacts;
   resolutionIntent?: EmployeeResolutionIntent;
   explanationItem?: AttendanceTicketItem;
+  /** HH-780 Q03: Optional multi-item TicketItems list (submissionMode belongs to each TicketItem) */
+  ticketItems?: AttendanceTicketItem[];
+  /** HH-780 Q01/Q02: Optional server-derived read-only time deviation/threshold context */
+  deviationContext?: TimeDeviationContext | null;
+  /** HH-780 Q02: Marks an existing Ad-hoc shift ticket ("Đăng ký ca bổ sung") */
+  isAdhocTicket?: boolean;
   travelClaim?: TravelComponentClaim;
   travelEligibility?: TravelEligibilityModel;
   travelResolution?: TravelResolutionReadback;
@@ -552,6 +564,8 @@ type AppContextType = {
   }>;
   submitTicketExplanation: (params: {
     ticketId: string;
+    itemId?: string;
+    itemType?: TicketItemViolationType;
     submissionMode: SubmissionMode;
     exceptionCategory?: ExceptionCategory;
     reasonText: string;
@@ -561,11 +575,21 @@ type AppContextType = {
   }) => Promise<{
     success: boolean;
     ticket?: AttendanceTicket;
+    committedItemId?: string;
+    draftCleanupStatus?: "CLEANED" | "SKIPPED" | "FAILED";
+    draftCleanupError?: string;
+    draftCleanupNotice?: string;
     savedOffline?: boolean;
+    errorCode?: string;
     message: string;
   }>;
+  reconcileTicketDraftCleanup: (ticketId: string) => Promise<DraftCleanupResult>;
+  getTicketDraftCleanupStatus: (
+    ticketId: string
+  ) => "CLEANED" | "SKIPPED" | "FAILED" | null;
   retryOfflineDraft: (draftKey: string) => Promise<{
     success: boolean;
+    partialSuccess?: boolean;
     ticketId?: string;
     message: string;
   }>;
@@ -2242,7 +2266,214 @@ export function AppProvider({ children }: { children: ReactNode }) {
       linkedLeaveRequestId: null,
       isPeriodLocked: false,
     },
+    {
+      id: "TK-TV-401",
+      employeeId: "u1",
+      type: "forgot_in",
+      backendTicketTypeCode: "TIME_VIOLATION",
+      deviationCode: "LATE_IN",
+      date: new Date(2026, 7, 4),
+      reason: "Ca Sáng ghi nhận đi muộn 22 phút và về sớm 25 phút cần giải trình.",
+      useAnnualLeaveIntent: false,
+      relatedShift: {
+        id: "s-tv-401",
+        shiftName: "Ca Sáng",
+        timeStr: "08:00 - 15:00",
+        storeName: "HMK Nguyễn Trãi",
+        hours: 7,
+      },
+      rawAttendanceFacts: {
+        rawActualInTime: "08:22",
+        rawActualOutTime: "14:35",
+        rawInStatus: "RECORDED",
+        rawOutStatus: "RECORDED",
+        closeSource: "EMPLOYEE_PUNCH",
+      },
+      ticketItems: [
+        {
+          itemId: "ITEM-TV-401-LATE",
+          ticketId: "TK-TV-401",
+          idempotencyKey: "idem-tv-401-late",
+          itemType: "LATE_IN",
+          itemTitle: "Đi muộn (22 phút)",
+          deviationContext: {
+            deviationType: "LATE_IN",
+            actualDeviationMinutes: 22,
+            thresholdMinutes: 10,
+            isThresholdResolved: true,
+          },
+          submissionMode: "REASON_ONLY",
+          submissionState: "NOT_SUBMITTED",
+          reason: "",
+          attachments: [],
+          isImmutable: false,
+        },
+        {
+          itemId: "ITEM-TV-401-EARLY",
+          ticketId: "TK-TV-401",
+          idempotencyKey: "idem-tv-401-early",
+          itemType: "EARLY_OUT",
+          itemTitle: "Về sớm (25 phút)",
+          deviationContext: {
+            deviationType: "EARLY_OUT",
+            actualDeviationMinutes: 25,
+            thresholdMinutes: 10,
+            isThresholdResolved: true,
+          },
+          submissionMode: "REASON_ONLY",
+          submissionState: "NOT_SUBMITTED",
+          reason: "",
+          attachments: [],
+          isImmutable: false,
+        },
+      ],
+      submittedAt: new Date(2026, 7, 4, 15, 10),
+      status: "PENDING",
+      resolutionPath: null,
+      linkedLeaveRequestId: null,
+      isPeriodLocked: false,
+    },
+    {
+      id: "TK-TV-402",
+      employeeId: "u1",
+      type: "forgot_out",
+      backendTicketTypeCode: "LATE_OUT",
+      deviationCode: "LATE_OUT",
+      date: new Date(2026, 7, 5),
+      reason: "Ra ca trễ 48 phút sau giờ kết thúc ca chiều (xét tăng ca theo quy định).",
+      useAnnualLeaveIntent: false,
+      relatedShift: {
+        id: "s-tv-402",
+        shiftName: "Ca Chiều",
+        timeStr: "15:00 - 22:00",
+        storeName: "HMK Nguyễn Trãi",
+        hours: 7,
+      },
+      rawAttendanceFacts: {
+        rawActualInTime: "14:57",
+        rawActualOutTime: "22:48",
+        rawInStatus: "RECORDED",
+        rawOutStatus: "RECORDED",
+        closeSource: "EMPLOYEE_PUNCH",
+      },
+      deviationContext: {
+        deviationType: "LATE_OUT",
+        actualDeviationMinutes: 48,
+        thresholdMinutes: 15,
+        eligibleOtMinutes: 33,
+        isThresholdResolved: true,
+        otApprovalPolicy: "ALL_OR_NONE",
+      },
+      submittedAt: new Date(2026, 7, 5, 22, 55),
+      status: "PENDING",
+      resolutionPath: null,
+      linkedLeaveRequestId: null,
+      isPeriodLocked: false,
+    },
+    {
+      id: "TK-ADHOC-501",
+      employeeId: "u1",
+      type: "missing_checkout",
+      backendTicketTypeCode: "ADHOC_ATTENDANCE",
+      deviationCode: "ADHOC_ATTENDANCE",
+      isAdhocTicket: true,
+      date: new Date(2026, 7, 6),
+      reason: "Phiếu đăng ký ca bổ sung phát sinh đi muộn và thiếu giờ ra ca do chuyển sang ca chuẩn tiếp theo.",
+      useAnnualLeaveIntent: false,
+      relatedShift: {
+        id: "adhoc_today_demo",
+        shiftName: "Đăng ký ca bổ sung (Tăng ca QC)",
+        timeStr: "13:00 - 15:00",
+        storeName: "HMK Nguyễn Trãi",
+        hours: 2,
+      },
+      rawAttendanceFacts: {
+        rawActualInTime: "13:12",
+        rawActualOutTime: null,
+        rawInStatus: "RECORDED",
+        rawOutStatus: "MISSING",
+        systemClosedAt: "15:00",
+        closeSource: "STANDARD_SHIFT_OVERLAP",
+        overlapClosedByShiftId: "shift_standard_afternoon",
+        isOperationalNonPenaltyClosure: true,
+      },
+      ticketItems: [
+        {
+          itemId: "ITEM-ADHOC-501-LATE",
+          ticketId: "TK-ADHOC-501",
+          idempotencyKey: "idem-adhoc-501-late",
+          itemType: "LATE_IN",
+          itemTitle: "Đi muộn ca bổ sung (12 phút)",
+          deviationContext: {
+            deviationType: "LATE_IN",
+            actualDeviationMinutes: 12,
+            thresholdMinutes: 10,
+            isThresholdResolved: true,
+          },
+          submissionMode: "REASON_ONLY",
+          submissionState: "NOT_SUBMITTED",
+          reason: "",
+          attachments: [],
+          isImmutable: false,
+        },
+        {
+          itemId: "ITEM-ADHOC-501-MISS-OUT",
+          ticketId: "TK-ADHOC-501",
+          idempotencyKey: "idem-adhoc-501-miss-out",
+          itemType: "EMBEDDED_MISSING_OUT",
+          itemTitle: "Thiếu giờ ra ca (trong ca bổ sung)",
+          isEmbeddedMissingOut: true,
+          systemClosureNote:
+            "Hệ thống đã đóng vận hành ca bổ sung lúc 15:00 do đến giờ ca chuẩn tiếp theo. Mốc 15:00 không phải giờ ra ca thực tế, không tự tính lỗi quên ra ca và không tự chấm công vào ca chuẩn.",
+          submissionMode: "REASON_ONLY",
+          submissionState: "NOT_SUBMITTED",
+          reason: "",
+          attachments: [],
+          isImmutable: false,
+        },
+      ],
+      submittedAt: new Date(2026, 7, 6, 15, 5),
+      status: "PENDING",
+      resolutionPath: null,
+      linkedLeaveRequestId: null,
+      isPeriodLocked: false,
+    },
+    {
+      id: "TK-SEC-601",
+      employeeId: "u1",
+      type: "security_violation",
+      date: new Date(),
+      reason: "Lỗi xác thực Wi-Fi khi chấm công vào ca tại HMK Nguyễn Trãi.",
+      useAnnualLeaveIntent: false,
+      relatedShift: {
+        id: "case_approved_today",
+        shiftName: "Ca Sáng",
+        timeStr: "08:00 - 15:00",
+        storeName: "HMK Nguyễn Trãi",
+        hours: 7,
+      },
+      rawAttendanceFacts: {
+        rawActualInTime: null,
+        rawActualOutTime: null,
+        rawInStatus: "MISSING",
+        rawOutStatus: "MISSING",
+      },
+      submittedAt: new Date(),
+      status: "PENDING",
+      violationType: "WIFI",
+      actionType: "CHECK_IN",
+      resolutionPath: null,
+      linkedLeaveRequestId: null,
+      isPeriodLocked: false,
+    },
   ]);
+  const attendanceTicketsRef = useRef<AttendanceTicket[]>(attendanceTickets);
+  attendanceTicketsRef.current = attendanceTickets;
+  const inFlightSubmitTargetsRef = useRef<Set<string>>(new Set());
+  const draftCleanupStatusByTicketRef = useRef<
+    Map<string, "CLEANED" | "SKIPPED" | "FAILED">
+  >(new Map());
+
   const [leavePolicy] = useState<LeavePolicy>(defaultLeavePolicy);
   const [leaveBalance, setLeaveBalance] = useState<LeaveBalance>(initialLeaveBalance);
   const [leaveReservations, setLeaveReservations] = useState<LeaveReservation[]>(initialLeaveReservations);
@@ -2323,6 +2554,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       violationType: ticket.violationType,
       rawAttendanceFacts: ticket.rawAttendanceFacts,
       explanationItem: ticket.explanationItem ?? null,
+      ticketItems: ticket.ticketItems ?? null,
       travelEligibility: ticket.travelEligibility ?? null,
       decisionReadback: ticket.decisionReadback ?? null,
       resolutionPath: ticket.resolutionPath ?? null,
@@ -3816,9 +4048,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   };
 
-  // T02 Unified Evidence-Based Explanation Submission (D01, D03, D04, B03, B07, B10, C01, OB-08)
+  // T02 Unified Evidence-Based Explanation Submission (D01, D03, D04, B03, B07, B10, C01, OB-08, HH-780 Q03 + R1.1 F02/F03/F04/F05 + R1.2 F08/F09)
   const submitTicketExplanation = async (params: {
     ticketId: string;
+    itemId?: string;
+    itemType?: TicketItemViolationType;
     submissionMode: SubmissionMode;
     exceptionCategory?: ExceptionCategory;
     reasonText: string;
@@ -3828,142 +4062,400 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }): Promise<{
     success: boolean;
     ticket?: AttendanceTicket;
+    committedItemId?: string;
+    draftCleanupStatus?: "CLEANED" | "SKIPPED" | "FAILED";
+    draftCleanupError?: string;
+    draftCleanupNotice?: string;
     savedOffline?: boolean;
+    errorCode?: string;
     message: string;
   }> => {
     const empId = user?.id || "u1";
-    const targetTicket = attendanceTickets.find((t) => t.id === params.ticketId);
-    if (!targetTicket) {
-      return { success: false, message: `Không tìm thấy ticket: ${params.ticketId}` };
-    }
-    if (targetTicket.isPeriodLocked) {
-      return { success: false, message: "Kỳ công đã khóa. Không thể gửi giải trình." };
-    }
-    if (targetTicket.status !== "PENDING") {
-      return { success: false, message: "Phiếu đã ở trạng thái kết thúc, không thể nộp bổ sung." };
-    }
-    if (targetTicket.resolutionPath === "BACKDATED_LEAVE") {
-      return { success: false, message: "Phiếu đã chuyển sang Nghỉ đột xuất, không thể nộp giải trình công." };
-    }
-    if (
-      targetTicket.explanationItem?.isImmutable ||
-      targetTicket.explanationItem?.submissionState === "SUBMITTED"
-    ) {
-      return { success: false, message: "Giải trình đã được nộp và khóa bất biến, không thể chỉnh sửa." };
+    const normalizedItemId = params.itemId?.trim() || undefined;
+    const lockKey = `${params.ticketId}::${normalizedItemId || "single"}`;
+
+    // F04: Guard against duplicate rapid submit on the exact same ticket/item target
+    if (inFlightSubmitTargetsRef.current.has(lockKey)) {
+      return {
+        success: false,
+        errorCode: "IN_FLIGHT_SUBMIT",
+        message: "Yêu cầu đang được xử lý. Vui lòng đợi hoàn tất trước khi gửi lại.",
+      };
     }
 
+    // Read latest ref (never stale closure)
+    const latestTicket = attendanceTicketsRef.current.find(
+      (t) => t.id === params.ticketId
+    );
+    if (!latestTicket) {
+      return {
+        success: false,
+        errorCode: "TICKET_NOT_FOUND",
+        message: `Không tìm thấy phiếu: ${params.ticketId}`,
+      };
+    }
+    if (latestTicket.isPeriodLocked) {
+      return {
+        success: false,
+        errorCode: "PERIOD_LOCKED",
+        message: "Kỳ công đã khóa. Không thể gửi giải trình.",
+      };
+    }
+    if (latestTicket.status !== "PENDING") {
+      return {
+        success: false,
+        errorCode: "TICKET_NOT_PENDING",
+        message: "Phiếu đã ở trạng thái kết thúc, không thể nộp bổ sung.",
+      };
+    }
+    if (latestTicket.resolutionPath === "BACKDATED_LEAVE") {
+      return {
+        success: false,
+        errorCode: "RESOLUTION_BRANCH_CONFLICT",
+        message: "Phiếu đã chuyển sang Nghỉ đột xuất, không thể nộp giải trình công.",
+      };
+    }
+
+    // F03 + R11-F08: Unified TicketItem cardinality & strict identity guard
+    const cardinality = resolveTicketCardinalityModel(latestTicket.ticketItems);
+    if (cardinality.kind === "ITEMIZED_EMPTY_INVALID") {
+      return {
+        success: false,
+        errorCode: "EMPTY_TICKET_ITEMS",
+        message: "Phiếu chưa có mục giải trình hợp lệ từ hệ thống (EMPTY_TICKET_ITEMS).",
+      };
+    }
+
+    const isItemizedTicket = cardinality.isItemized;
+    let targetItem: AttendanceTicketItem | null = null;
+
+    if (normalizedItemId) {
+      if (isItemizedTicket) {
+        targetItem =
+          cardinality.items.find((it) => it.itemId === normalizedItemId) || null;
+        if (!targetItem) {
+          return {
+            success: false,
+            errorCode: "ITEM_NOT_FOUND",
+            message: `Không tìm thấy mục giải trình ${normalizedItemId} trong phiếu ${params.ticketId}.`,
+          };
+        }
+        if (
+          targetItem.isImmutable ||
+          targetItem.submissionState === "SUBMITTED"
+        ) {
+          return {
+            success: false,
+            errorCode: "ITEM_ALREADY_SUBMITTED",
+            message: "Mục giải trình này đã được gửi và khóa chỉnh sửa.",
+          };
+        }
+      } else if (latestTicket.explanationItem?.itemId !== normalizedItemId) {
+        return {
+          success: false,
+          errorCode: "ITEM_NOT_FOUND",
+          message: `Không tìm thấy mục giải trình ${normalizedItemId} trong phiếu ${params.ticketId}.`,
+        };
+      }
+    } else if (isItemizedTicket) {
+      return {
+        success: false,
+        errorCode: "ITEM_ID_REQUIRED",
+        message: "Phiếu có danh sách mục giải trình yêu cầu chỉ định rõ mục cần gửi.",
+      };
+    } else if (
+      latestTicket.explanationItem?.isImmutable ||
+      latestTicket.explanationItem?.submissionState === "SUBMITTED"
+    ) {
+      return {
+        success: false,
+        errorCode: "ALREADY_SUBMITTED",
+        message: "Giải trình đã được nộp và khóa bất biến, không thể chỉnh sửa.",
+      };
+    }
+
+    const expectedAttachmentItemId = targetItem ? targetItem.itemId : null;
     const validation = validateExplanationSubmission({
-      ticketType: targetTicket.type,
-      ticketId: targetTicket.id,
+      ticketType: latestTicket.type,
+      ticketId: latestTicket.id,
+      ticketItemId: expectedAttachmentItemId,
       employeeId: empId,
       submissionMode: params.submissionMode,
       exceptionCategory: params.exceptionCategory,
       reason: params.reasonText,
       attachments: params.attachments,
-      isImmutable: Boolean(targetTicket.explanationItem?.isImmutable),
-      isPeriodLocked: Boolean(targetTicket.isPeriodLocked),
+      isImmutable: targetItem
+        ? Boolean(targetItem.isImmutable)
+        : Boolean(latestTicket.explanationItem?.isImmutable),
+      isPeriodLocked: Boolean(latestTicket.isPeriodLocked),
       branchCommitmentConfirmed: params.confirmAttendanceCorrectionBranch,
     });
     if (!validation.valid) {
-      return { success: false, message: validation.errorMessage || "Dữ liệu giải trình chưa hợp lệ." };
-    }
-
-    const idempKey = params.idempotencyKey || `exp-${empId}-${targetTicket.id}-${Date.now()}`;
-    const apiRes = await attendanceEvidenceApi.submitExplanation({
-      idempotencyKey: idempKey,
-      ticketId: targetTicket.id,
-      ticketType: targetTicket.type,
-      employeeId: empId,
-      submissionMode: params.submissionMode,
-      exceptionCategory:
-        params.submissionMode === "EVIDENCE_EXCEPTION" ? params.exceptionCategory : undefined,
-      reason: params.reasonText.trim(),
-      attachments: params.attachments,
-      resolutionBranchCommitment:
-        targetTicket.type === "missing_both" &&
-        params.submissionMode === "EVIDENCE_EXCEPTION" &&
-        params.confirmAttendanceCorrectionBranch
-          ? "ATTENDANCE_EXCEPTION_CONFIRMED"
-          : null,
-    });
-
-    if (isApiError(apiRes)) {
       return {
         success: false,
-        savedOffline: Boolean(apiRes.isNetworkError),
-        message: apiRes.message || "Không thể gửi giải trình đến máy chủ.",
+        errorCode: validation.errorCode || "VALIDATION_FAILED",
+        message: validation.errorMessage || "Dữ liệu giải trình chưa hợp lệ.",
       };
     }
 
-    const now = new Date();
-    const isMissingBoth = targetTicket.type === "missing_both";
-    const isEvidenceException = params.submissionMode === "EVIDENCE_EXCEPTION";
+    inFlightSubmitTargetsRef.current.add(lockKey);
+    try {
+      // STAGE 1: Authoritative Server Commit
+      const idempKey =
+        params.idempotencyKey ||
+        `exp-${empId}-${latestTicket.id}${normalizedItemId ? `-${normalizedItemId}` : ""}-${Date.now()}`;
+      const apiRes = await attendanceEvidenceApi.submitExplanation({
+        idempotencyKey: idempKey,
+        ticketId: latestTicket.id,
+        itemId: normalizedItemId,
+        ticketType: latestTicket.type,
+        employeeId: empId,
+        submissionMode: params.submissionMode,
+        exceptionCategory:
+          params.submissionMode === "EVIDENCE_EXCEPTION"
+            ? params.exceptionCategory
+            : undefined,
+        reason: params.reasonText.trim(),
+        attachments: params.attachments,
+        resolutionBranchCommitment:
+          latestTicket.type === "missing_both" &&
+          params.submissionMode === "EVIDENCE_EXCEPTION" &&
+          params.confirmAttendanceCorrectionBranch
+            ? "ATTENDANCE_EXCEPTION_CONFIRMED"
+            : null,
+      });
 
-    // OB-08 & B03:
-    // - On missing_both + REASON_ONLY: do NOT set resolutionPath = ATTENDANCE_CORRECTION; keep canRouteToBackdatedLeave = true!
-    // - On missing_both + EVIDENCE_EXCEPTION (with C01 confirmation): commit resolutionPath = ATTENDANCE_CORRECTION; disable backdated leave!
-    const nextResolutionPath =
-      isMissingBoth && isEvidenceException
-        ? "ATTENDANCE_CORRECTION"
-        : targetTicket.resolutionPath ?? null;
+      if (isApiError(apiRes)) {
+        return {
+          success: false,
+          savedOffline: Boolean(apiRes.isNetworkError),
+          errorCode: apiRes.errorCode,
+          message: apiRes.message || "Không thể gửi giải trình đến máy chủ.",
+        };
+      }
 
-    const nextResolutionIntent: EmployeeResolutionIntent = isEvidenceException
-      ? "EXPLANATION_EVIDENCE_EXCEPTION"
-      : "EXPLANATION_REASON_ONLY";
+      // Authoritative post-commit server detail readback
+      const detailRes = await attendanceEvidenceApi.getTicketDetail(
+        latestTicket.id,
+        empId
+      );
+      const authoritativeServerItems = detailRes.ok
+        ? detailRes.data.ticketItems ?? null
+        : null;
 
-    const newItem: AttendanceTicketItem = {
-      itemId: apiRes.data.itemId,
-      ticketId: targetTicket.id,
-      idempotencyKey: idempKey,
-      submissionMode: params.submissionMode,
-      submissionState: "SUBMITTED",
-      exceptionCategory:
-        params.submissionMode === "EVIDENCE_EXCEPTION" ? params.exceptionCategory : undefined,
-      reason: params.reasonText.trim(),
-      attachments: apiRes.data.submittedSnapshot.attachments,
-      isImmutable: true,
-      submittedAt: apiRes.data.submittedAt,
-      submittedSnapshot: apiRes.data.submittedSnapshot,
-      branchCommitmentConfirmedAt:
-        isMissingBoth && isEvidenceException ? now.toISOString() : null,
-    };
+      const now = new Date();
+      const isEvidenceException = params.submissionMode === "EVIDENCE_EXCEPTION";
+      const nextResolutionIntent: EmployeeResolutionIntent = isEvidenceException
+        ? "EXPLANATION_EVIDENCE_EXCEPTION"
+        : "EXPLANATION_REASON_ONLY";
+      const trimmedReason = params.reasonText.trim();
+      const resolvedPermissions = detailRes.ok
+        ? detailRes.data.permissions
+        : apiRes.data.permissions;
 
-    const updatedTicket: AttendanceTicket = {
-      ...targetTicket,
-      // Never overwrite actualTime or raw punches (OB-02 / B01)
-      reason: params.reasonText.trim(),
-      employeeExplanation: params.reasonText.trim(),
-      isExplained: true,
-      resolutionIntent: nextResolutionIntent,
-      resolutionPath: nextResolutionPath,
-      branchCommitmentConfirmedAt:
-        isMissingBoth && isEvidenceException ? now : targetTicket.branchCommitmentConfirmedAt,
-      explanationItem: newItem,
-      permissions: apiRes.data.permissions,
-      systemReason: isEvidenceException
-        ? "Đã gửi yêu cầu xét công ngoại lệ kèm bằng chứng — Chờ Quản lý duyệt"
-        : "Đã gửi giải trình thông thường — Chờ Quản lý xem xét",
-    };
+      const committedItem: AttendanceTicketItem = {
+        ...(targetItem || {}),
+        itemId: targetItem ? targetItem.itemId : apiRes.data.itemId,
+        itemType: targetItem?.itemType || params.itemType,
+        ticketId: latestTicket.id,
+        idempotencyKey: idempKey,
+        submissionMode: params.submissionMode,
+        submissionState: "SUBMITTED",
+        exceptionCategory:
+          params.submissionMode === "EVIDENCE_EXCEPTION"
+            ? params.exceptionCategory
+            : undefined,
+        reason: trimmedReason,
+        attachments: apiRes.data.submittedSnapshot.attachments,
+        isImmutable: true,
+        submittedAt: apiRes.data.submittedAt,
+        submittedSnapshot: apiRes.data.submittedSnapshot,
+        branchCommitmentConfirmedAt:
+          latestTicket.type === "missing_both" && isEvidenceException
+            ? now.toISOString()
+            : null,
+      };
 
-    setAttendanceTickets((prev) =>
-      prev.map((t) => (t.id === targetTicket.id ? updatedTicket : t))
-    );
+      // Pure deterministic ticket reconciliation helper (zero side effects, StrictMode-safe)
+      const reconcileTicketPure = (
+        currentTicket: AttendanceTicket
+      ): { mergedTicket: AttendanceTicket; allSubmitted: boolean } => {
+        const isMissingBoth = currentTicket.type === "missing_both";
+        // OB-08 & B03: Only missing_both + EVIDENCE_EXCEPTION commits ATTENDANCE_CORRECTION
+        const nextResolutionPath =
+          isMissingBoth && isEvidenceException
+            ? "ATTENDANCE_CORRECTION"
+            : currentTicket.resolutionPath ?? null;
 
-    const boundKey = buildBoundDraftKey(empId, targetTicket.id);
-    await offlineDraftStore.deleteDraftWithBlobs(boundKey);
+        const reconciledItems = reconcileTicketItemsMonotonically(
+          currentTicket.ticketItems,
+          targetItem ? committedItem : null,
+          authoritativeServerItems
+        );
 
-    return {
-      success: true,
-      ticket: updatedTicket,
-      message: isEvidenceException
-        ? "Đã gửi yêu cầu xét công ngoại lệ kèm bằng chứng thành công!"
-        : "Đã gửi giải trình thông thường thành công!",
-    };
+        const reconciledCardinality = resolveTicketCardinalityModel(reconciledItems);
+        const allSubmitted = reconciledCardinality.isItemized
+          ? reconciledCardinality.items.length > 0 &&
+            reconciledCardinality.items.every(
+              (it) => it.isImmutable || it.submissionState === "SUBMITTED"
+            )
+          : true;
+
+        // Monotonically preserve explanationItem if already locked
+        const nextExplanationItem = reconciledCardinality.isItemized
+          ? allSubmitted
+            ? currentTicket.explanationItem?.isImmutable
+              ? currentTicket.explanationItem
+              : committedItem
+            : currentTicket.explanationItem
+          : currentTicket.explanationItem?.isImmutable
+          ? currentTicket.explanationItem
+          : committedItem;
+
+        const mergedTicket: AttendanceTicket = {
+          ...currentTicket,
+          // Never overwrite actualTime or raw punches (OB-02 / B01)
+          reason: trimmedReason,
+          employeeExplanation: trimmedReason,
+          isExplained: Boolean(currentTicket.isExplained) || allSubmitted,
+          resolutionIntent: nextResolutionIntent,
+          resolutionPath: nextResolutionPath,
+          branchCommitmentConfirmedAt:
+            isMissingBoth && isEvidenceException
+              ? now
+              : currentTicket.branchCommitmentConfirmedAt,
+          ticketItems: reconciledItems,
+          explanationItem: nextExplanationItem,
+          permissions: resolvedPermissions,
+          systemReason: allSubmitted
+            ? isEvidenceException
+              ? "Đã gửi yêu cầu xét công ngoại lệ kèm bằng chứng — Chờ Quản lý duyệt"
+              : "Đã gửi giải trình thông thường — Chờ Quản lý xem xét"
+            : "Đã gửi một phần giải trình — Còn mục chưa gửi",
+        };
+        return { mergedTicket, allSubmitted };
+      };
+
+      // STAGE 2: Deterministic post-commit derivation OUTSIDE React state updater (R11-F09)
+      const latestSnapshotTicket =
+        attendanceTicketsRef.current.find((t) => t.id === params.ticketId) ??
+        latestTicket;
+      const {
+        mergedTicket: authoritativeTicket,
+        allSubmitted: authoritativeAllSubmitted,
+      } = reconcileTicketPure(latestSnapshotTicket);
+
+      // Keep ref monotonically aligned outside React state updater for concurrent callers
+      attendanceTicketsRef.current = attendanceTicketsRef.current.map((t) =>
+        t.id === params.ticketId ? reconcileTicketPure(t).mergedTicket : t
+      );
+
+      // STAGE 3: 100% Pure React State Reconciliation (ZERO side effects / outer mutations!)
+      setAttendanceTickets((prev) =>
+        prev.map((currentTicket) =>
+          currentTicket.id === params.ticketId
+            ? reconcileTicketPure(currentTicket).mergedTicket
+            : currentTicket
+        )
+      );
+
+      // STAGE 4: Decoupled, Serialized Authoritative Draft Cleanup (R11-F09 + R12-F02 + R12-F03 + R12-G01)
+      const boundKey = buildBoundDraftKey(empId, latestTicket.id);
+      const authoritativeSubmittedItemIds = (authoritativeTicket.ticketItems || [])
+        .filter((it) => it.isImmutable || it.submissionState === "SUBMITTED")
+        .map((it) => it.itemId);
+      const committedAttachmentBlobKeys = params.attachments
+        .map((a) => a.localBlobKey)
+        .filter((k): k is string => Boolean(k));
+
+      const cleanupRes = await offlineDraftStore.cleanupCommittedTicketDraft({
+        draftKey: boundKey,
+        employeeId: empId,
+        ticketId: latestTicket.id,
+        committedItemId: targetItem ? committedItem.itemId : null,
+        allAuthoritativeSubmittedItemIds: authoritativeSubmittedItemIds,
+        allTicketItemsSubmitted: authoritativeAllSubmitted,
+        committedAttachmentBlobKeys,
+      });
+
+      draftCleanupStatusByTicketRef.current.set(latestTicket.id, cleanupRes.status);
+
+      return {
+        success: true,
+        ticket: authoritativeTicket,
+        committedItemId: committedItem.itemId,
+        draftCleanupStatus: cleanupRes.status,
+        draftCleanupError: cleanupRes.errorMessage,
+        draftCleanupNotice:
+          cleanupRes.status === "FAILED"
+            ? EMPLOYEE_COPY.CLEANUP_DEFERRED_RECONCILIATION_NOTICE
+            : undefined,
+        message: isEvidenceException
+          ? "Đã gửi yêu cầu xét công ngoại lệ kèm bằng chứng thành công!"
+          : "Đã gửi giải trình thông thường thành công!",
+      };
+    } finally {
+      inFlightSubmitTargetsRef.current.delete(lockKey);
+    }
   };
 
-  // Full 12-step offline draft revalidation & retry pipeline (B06/B07/B10)
+  /**
+   * R12-F03: Client-side reconciliation helper to retry/reconcile local draft cleanup
+   * against authoritative submitted Ticket/Item state on Ticket reopen.
+   */
+  const reconcileTicketDraftCleanup = async (
+    ticketId: string
+  ): Promise<DraftCleanupResult> => {
+    const empId = user?.id || "u1";
+    const boundKey = buildBoundDraftKey(empId, ticketId);
+    const ticket = attendanceTicketsRef.current.find((t) => t.id === ticketId);
+    if (!ticket) {
+      return {
+        status: "SKIPPED",
+        lifecycleState: "LOCAL_CLEANUP_COMPLETED",
+        draftKey: boundKey,
+        cleanedDraft: false,
+        cleanedBlobKeys: [],
+        remainingItemIds: [],
+      };
+    }
+
+    const cardinality = resolveTicketCardinalityModel(ticket.ticketItems);
+    const submittedItemIds = cardinality.isItemized
+      ? cardinality.items
+          .filter((it) => it.isImmutable || it.submissionState === "SUBMITTED")
+          .map((it) => it.itemId)
+      : [];
+    const allSubmitted = cardinality.isItemized
+      ? cardinality.items.length > 0 &&
+        submittedItemIds.length === cardinality.items.length
+      : Boolean(
+          ticket.isExplained ||
+            ticket.explanationItem?.isImmutable ||
+            ticket.explanationItem?.submissionState === "SUBMITTED"
+        );
+
+    const res = await offlineDraftStore.reconcileDraftAgainstAuthoritativeTicket({
+      draftKey: boundKey,
+      employeeId: empId,
+      ticketId,
+      authoritativeSubmittedItemIds: submittedItemIds,
+      allTicketItemsSubmitted: allSubmitted,
+    });
+    draftCleanupStatusByTicketRef.current.set(ticketId, res.status);
+    return res;
+  };
+
+  const getTicketDraftCleanupStatus = (
+    ticketId: string
+  ): "CLEANED" | "SKIPPED" | "FAILED" | null => {
+    return draftCleanupStatusByTicketRef.current.get(ticketId) ?? null;
+  };
+
+  // Full 12-step offline draft revalidation & retry pipeline (B06/B07/B10 + R1.1 F01/F02/F04)
   const retryOfflineDraft = async (draftKey: string): Promise<{
     success: boolean;
+    partialSuccess?: boolean;
     ticketId?: string;
     message: string;
   }> => {
@@ -3975,7 +4467,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
 
     if (
-      (res.status === "SUBMITTED" || res.status === "SYNCED_ALREADY_SUBMITTED") &&
+      (res.status === "SUBMITTED" ||
+        res.status === "SYNCED_ALREADY_SUBMITTED" ||
+        res.status === "PARTIALLY_SUBMITTED") &&
       res.ticketId
     ) {
       const snap =
@@ -4110,59 +4604,78 @@ export function AppProvider({ children }: { children: ReactNode }) {
             : [updatedTicket, ...prev];
         });
       } else {
-        setAttendanceTickets((prev) =>
-          prev.map((t) => {
-            if (t.id !== res.ticketId) return t;
-            const isMissingBoth = t.type === "missing_both";
-            const mode = snap?.submissionMode || "REASON_ONLY";
-            const isEvidenceException = mode === "EVIDENCE_EXCEPTION";
-            return {
-              ...t,
-              reason: snap?.reason || t.reason,
-              employeeExplanation: snap?.reason || t.employeeExplanation,
-              isExplained: true,
-              explanationItem:
-                res.authoritativeDetail?.explanationItem ||
-                (snap
-                  ? {
-                      itemId:
-                        res.submittedResponse && "itemId" in res.submittedResponse
-                          ? res.submittedResponse.itemId
-                          : `TI-SYNC-${Date.now().toString().slice(-4)}`,
-                      ticketId: t.id,
-                      idempotencyKey: draftKey,
-                      submissionMode: mode,
-                      submissionState: "SUBMITTED",
-                      exceptionCategory: snap.exceptionCategory,
-                      reason: snap.reason,
-                      attachments: snap.attachments,
-                      isImmutable: true,
-                      submittedAt: snap.submittedAt,
-                      submittedSnapshot: snap,
-                    }
-                  : t.explanationItem),
-              resolutionIntent: isEvidenceException
-                ? "EXPLANATION_EVIDENCE_EXCEPTION"
-                : "EXPLANATION_REASON_ONLY",
-              resolutionPath:
-                isMissingBoth && isEvidenceException
-                  ? "ATTENDANCE_CORRECTION"
-                  : t.resolutionPath ?? null,
-              permissions: res.authoritativeDetail?.permissions || {
-                canUploadEvidence: false,
-                canSubmitExplanation: false,
-                canSubmitTravelClaim: false,
-                canRouteToBackdatedLeave: isMissingBoth ? !isEvidenceException : false,
-                canCancelTicket: false,
-              },
-            };
-          })
+        const reconcileRetryTicketPure = (t: AttendanceTicket): AttendanceTicket => {
+          if (t.id !== res.ticketId) return t;
+          const isMissingBoth = t.type === "missing_both";
+          const mode = snap?.submissionMode || "REASON_ONLY";
+          const isEvidenceException = mode === "EVIDENCE_EXCEPTION";
+          const reconciledItems = reconcileTicketItemsMonotonically(
+            t.ticketItems,
+            null,
+            res.authoritativeDetail?.ticketItems ?? null
+          );
+          const reconciledCardinality = resolveTicketCardinalityModel(reconciledItems);
+          const allItemsSubmitted = reconciledCardinality.isItemized
+            ? reconciledCardinality.items.length > 0 &&
+              reconciledCardinality.items.every(
+                (it) => it.isImmutable || it.submissionState === "SUBMITTED"
+              )
+            : res.status !== "PARTIALLY_SUBMITTED";
+
+          return {
+            ...t,
+            reason: snap?.reason || t.reason,
+            employeeExplanation: snap?.reason || t.employeeExplanation,
+            isExplained: Boolean(t.isExplained) || allItemsSubmitted,
+            ticketItems: reconciledItems,
+            explanationItem:
+              res.authoritativeDetail?.explanationItem ||
+              (allItemsSubmitted && snap
+                ? {
+                    itemId:
+                      res.submittedResponse && "itemId" in res.submittedResponse
+                        ? res.submittedResponse.itemId
+                        : `TI-SYNC-${Date.now().toString().slice(-4)}`,
+                    ticketId: t.id,
+                    idempotencyKey: draftKey,
+                    submissionMode: mode,
+                    submissionState: "SUBMITTED",
+                    exceptionCategory: snap.exceptionCategory,
+                    reason: snap.reason,
+                    attachments: snap.attachments,
+                    isImmutable: true,
+                    submittedAt: snap.submittedAt,
+                    submittedSnapshot: snap,
+                  }
+                : t.explanationItem),
+            resolutionIntent: isEvidenceException
+              ? "EXPLANATION_EVIDENCE_EXCEPTION"
+              : "EXPLANATION_REASON_ONLY",
+            resolutionPath:
+              isMissingBoth && isEvidenceException
+                ? "ATTENDANCE_CORRECTION"
+                : t.resolutionPath ?? null,
+            permissions: res.authoritativeDetail?.permissions || {
+              canUploadEvidence: !allItemsSubmitted,
+              canSubmitExplanation: !allItemsSubmitted,
+              canSubmitTravelClaim: false,
+              canRouteToBackdatedLeave: isMissingBoth ? !isEvidenceException : false,
+              canCancelTicket: false,
+            },
+          };
+        };
+
+        // Keep ref updated outside pure React state updater (R11-F09)
+        attendanceTicketsRef.current = attendanceTicketsRef.current.map(
+          reconcileRetryTicketPure
         );
+        setAttendanceTickets((prev) => prev.map(reconcileRetryTicketPure));
       }
     }
 
     return {
       success: res.status === "SUBMITTED" || res.status === "SYNCED_ALREADY_SUBMITTED",
+      partialSuccess: res.status === "PARTIALLY_SUBMITTED",
       ticketId: res.ticketId,
       message: res.message,
     };
@@ -4925,6 +5438,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         submitSecurityTicket,
         ensureSecurityTicket,
         submitTicketExplanation,
+        reconcileTicketDraftCleanup,
+        getTicketDraftCleanupStatus,
         retryOfflineDraft,
         ensureTravelTicket,
         submitTravelComponentsClaim,

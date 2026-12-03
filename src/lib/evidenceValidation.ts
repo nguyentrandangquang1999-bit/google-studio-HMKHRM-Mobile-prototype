@@ -5,6 +5,8 @@
 
 import type {
   AssignmentTrustOrigin,
+  AttendanceTicketItem,
+  DerivedMultiItemUiState,
   EvidenceAttachment,
   EvidenceFileCategory,
   ExceptionCategory,
@@ -12,6 +14,8 @@ import type {
   PayableResolutionState,
   SubmissionMode,
   SystemClosureClassification,
+  TicketItemCardinalityKind,
+  TimeDeviationContext,
   TravelBoundaryDescriptor,
   TravelEligibilityModel,
   TravelIncidentCategory,
@@ -153,13 +157,15 @@ export function validateEvidenceFile(file: {
 }
 
 /**
- * R1.1-B07: ONLY SERVER_VALIDATED attachments are eligible for submission.
- * UPLOADED alone is NOT sufficient.
+ * R1.1-B07 + HH-780 R1.1 F05:
+ * ONLY SERVER_VALIDATED attachments are eligible for submission.
+ * Enforces employee, ticket, and (when applicable) TicketItem ownership binding.
  */
 export function isAttachmentSubmissionEligible(
   attachment: EvidenceAttachment,
   expectedTicketId?: string | null,
-  expectedEmployeeId?: string
+  expectedEmployeeId?: string,
+  expectedTicketItemId?: string | null
 ): boolean {
   if (attachment.uploadState !== "SERVER_VALIDATED") {
     return false;
@@ -176,12 +182,21 @@ export function isAttachmentSubmissionEligible(
   if (expectedEmployeeId && attachment.employeeId !== expectedEmployeeId) {
     return false;
   }
+  if (expectedTicketItemId) {
+    if (attachment.ticketItemId !== expectedTicketItemId) {
+      return false;
+    }
+  } else if (expectedTicketItemId === null && attachment.ticketItemId) {
+    return false;
+  }
   return true;
 }
 
 export interface ExplanationValidationInput {
   ticketType: string;
   ticketId: string | null;
+  /** Optional TicketItem ID for multi-item attachment ownership enforcement (F05) */
+  ticketItemId?: string | null;
   employeeId: string;
   submissionMode: SubmissionMode;
   exceptionCategory?: ExceptionCategory;
@@ -229,11 +244,20 @@ export function validateExplanationSubmission(
   }
 
   if (input.submissionMode === "EVIDENCE_EXCEPTION") {
-    if (!input.exceptionCategory) {
+    const ALLOWED_EXCEPTION_CATEGORIES: ReadonlySet<string> = new Set([
+      "WIFI_ISSUE",
+      "POWER_OUTAGE",
+      "DEVICE_ISSUE",
+      "POLICY_ALLOWED_OTHER",
+    ]);
+    if (
+      !input.exceptionCategory ||
+      !ALLOWED_EXCEPTION_CATEGORIES.has(input.exceptionCategory)
+    ) {
       return {
         valid: false,
         errorCode: "CATEGORY_REQUIRED",
-        errorMessage: "Vui lòng chọn danh mục ngoại lệ.",
+        errorMessage: "Vui lòng chọn danh mục ngoại lệ hợp lệ.",
       };
     }
 
@@ -287,14 +311,19 @@ export function validateExplanationSubmission(
       }
 
       const allEligible = input.attachments.every((a) =>
-        isAttachmentSubmissionEligible(a, input.ticketId, input.employeeId)
+        isAttachmentSubmissionEligible(
+          a,
+          input.ticketId,
+          input.employeeId,
+          input.ticketItemId
+        )
       );
       if (!allEligible) {
         return {
           valid: false,
           errorCode: "ATTACHMENT_BINDING_INVALID",
           errorMessage:
-            "Bằng chứng chưa khớp đúng mã phiếu hoặc chủ sở hữu. Vui lòng kiểm tra lại tệp đính kèm.",
+            "Bằng chứng chưa khớp đúng mã phiếu, mục giải trình hoặc chủ sở hữu. Vui lòng kiểm tra lại tệp đính kèm.",
         };
       }
     }
@@ -1711,3 +1740,590 @@ export function projectPayableTotals(
     resolvedRecordCount,
   };
 }
+
+// ============================================================================
+// HH-780 MOBILE UX ENHANCEMENT PURE HELPERS (Q01, Q02, Q03, Q05)
+// ============================================================================
+
+/**
+ * Q01 — Late Out OT Rule:
+ * EligibleOTMinutes = MAX(0, LateOutMinutes - LateOutThreshold)
+ * Strictly returns null when backend threshold or deviation is unavailable
+ * (Frontend MUST NEVER fabricate a default threshold).
+ */
+export function computeEligibleLateOutOtMinutes(
+  lateOutMinutes?: number | null,
+  thresholdMinutes?: number | null
+): number | null {
+  if (
+    typeof lateOutMinutes !== "number" ||
+    !Number.isFinite(lateOutMinutes) ||
+    typeof thresholdMinutes !== "number" ||
+    !Number.isFinite(thresholdMinutes) ||
+    lateOutMinutes < 0 ||
+    thresholdMinutes < 0
+  ) {
+    return null;
+  }
+  return Math.max(0, Math.floor(lateOutMinutes - thresholdMinutes));
+}
+
+export function resolveTimeDeviationSummary(
+  context?: TimeDeviationContext | null
+): {
+  hasActualDeviation: boolean;
+  hasThreshold: boolean;
+  eligibleOtMinutes: number | null;
+} {
+  if (!context) {
+    return { hasActualDeviation: false, hasThreshold: false, eligibleOtMinutes: null };
+  }
+  const hasActualDeviation =
+    typeof context.actualDeviationMinutes === "number" &&
+    Number.isFinite(context.actualDeviationMinutes);
+  const hasThreshold =
+    Boolean(context.isThresholdResolved !== false) &&
+    typeof context.thresholdMinutes === "number" &&
+    Number.isFinite(context.thresholdMinutes);
+
+  const eligibleOtMinutes =
+    context.deviationType === "LATE_OUT"
+      ? typeof context.eligibleOtMinutes === "number" &&
+        Number.isFinite(context.eligibleOtMinutes)
+        ? Math.max(0, Math.floor(context.eligibleOtMinutes))
+        : hasActualDeviation && hasThreshold
+        ? computeEligibleLateOutOtMinutes(
+            context.actualDeviationMinutes,
+            context.thresholdMinutes
+          )
+        : null
+      : null;
+
+  return {
+    hasActualDeviation,
+    hasThreshold,
+    eligibleOtMinutes,
+  };
+}
+
+/**
+ * Q03 — Explicit Employee Convenience Action:
+ * Applies selected submissionMode and/or reason ONLY to unsubmitted/mutable TicketItems.
+ * NEVER overwrites already-submitted or immutable items, and NEVER copies attachments
+ * across items (attachment ownership remains isolated per item).
+ */
+export interface MultiItemDraftState {
+  itemId: string;
+  submissionMode: SubmissionMode;
+  exceptionCategory?: ExceptionCategory;
+  reason: string;
+  attachments: EvidenceAttachment[];
+  isImmutable: boolean;
+  isSubmitted: boolean;
+}
+
+export function applyExplanationToUnsubmittedItems(
+  drafts: MultiItemDraftState[],
+  source: {
+    submissionMode?: SubmissionMode;
+    reason?: string;
+    applyMode: boolean;
+    applyReason: boolean;
+  }
+): {
+  updatedDrafts: MultiItemDraftState[];
+  affectedCount: number;
+  skippedImmutableCount: number;
+} {
+  let affectedCount = 0;
+  let skippedImmutableCount = 0;
+
+  const updatedDrafts = drafts.map((draft) => {
+    if (draft.isImmutable || draft.isSubmitted) {
+      skippedImmutableCount += 1;
+      return draft;
+    }
+    affectedCount += 1;
+    return {
+      ...draft,
+      submissionMode:
+        source.applyMode && source.submissionMode
+          ? source.submissionMode
+          : draft.submissionMode,
+      reason:
+        source.applyReason && typeof source.reason === "string"
+          ? source.reason
+          : draft.reason,
+      // Attachments remain strictly isolated to each item
+      attachments: draft.attachments,
+    };
+  });
+
+  return { updatedDrafts, affectedCount, skippedImmutableCount };
+}
+
+/**
+ * R11-F08 — Unified authoritative TicketItem cardinality resolver shared across
+ * TicketExplanationForm, Requests, AppContext, MockAttendanceEvidenceApiAdapter,
+ * offline draft persistence/retry, and readback.
+ *
+ * - LEGACY_SINGLE: `ticketItems` is null or undefined (uses legacy `explanationItem`, omits `itemId`).
+ * - ITEMIZED_SINGLE: `ticketItems.length === 1` (single-item visual layout allowed, MUST preserve & transmit authoritative `itemId`).
+ * - ITEMIZED_MULTI: `ticketItems.length >= 2` (multi-item UX, MUST preserve & transmit authoritative `itemId`).
+ * - ITEMIZED_EMPTY_INVALID: `ticketItems = []` (explicit invalid/empty contract, NEVER silently fabricates an item).
+ */
+export interface TicketCardinalityModel {
+  kind: TicketItemCardinalityKind;
+  isItemized: boolean;
+  requiresItemId: boolean;
+  isMultiItemUi: boolean;
+  isEmptyInvalid: boolean;
+  items: AttendanceTicketItem[];
+  singleItem: AttendanceTicketItem | null;
+}
+
+export function resolveTicketCardinalityModel(
+  ticketItems?: AttendanceTicketItem[] | null
+): TicketCardinalityModel {
+  if (ticketItems === undefined || ticketItems === null) {
+    return {
+      kind: "LEGACY_SINGLE",
+      isItemized: false,
+      requiresItemId: false,
+      isMultiItemUi: false,
+      isEmptyInvalid: false,
+      items: [],
+      singleItem: null,
+    };
+  }
+  if (ticketItems.length === 0) {
+    return {
+      kind: "ITEMIZED_EMPTY_INVALID",
+      isItemized: true,
+      requiresItemId: true,
+      isMultiItemUi: false,
+      isEmptyInvalid: true,
+      items: [],
+      singleItem: null,
+    };
+  }
+  if (ticketItems.length === 1) {
+    return {
+      kind: "ITEMIZED_SINGLE",
+      isItemized: true,
+      requiresItemId: true,
+      isMultiItemUi: false,
+      isEmptyInvalid: false,
+      items: ticketItems,
+      singleItem: ticketItems[0],
+    };
+  }
+  return {
+    kind: "ITEMIZED_MULTI",
+    isItemized: true,
+    requiresItemId: true,
+    isMultiItemUi: true,
+    isEmptyInvalid: false,
+    items: ticketItems,
+    singleItem: null,
+  };
+}
+
+/**
+ * R11-F08 — Unified progress calculation across legacy, 1-item, multi-item, and 0-item tickets.
+ */
+export function computeTicketItemProgressSummary(
+  ticketItems?: AttendanceTicketItem[] | null,
+  legacyExplanationItem?: AttendanceTicketItem | null
+): {
+  cardinality: TicketCardinalityModel;
+  totalCount: number;
+  submittedCount: number;
+  remainingCount: number;
+  allSubmitted: boolean;
+  hasUnsubmitted: boolean;
+} {
+  const cardinality = resolveTicketCardinalityModel(ticketItems);
+  if (cardinality.kind === "ITEMIZED_EMPTY_INVALID") {
+    return {
+      cardinality,
+      totalCount: 0,
+      submittedCount: 0,
+      remainingCount: 0,
+      allSubmitted: false,
+      hasUnsubmitted: false,
+    };
+  }
+  if (cardinality.isItemized) {
+    const totalCount = cardinality.items.length;
+    const submittedCount = cardinality.items.filter(
+      (it) => Boolean(it.isImmutable) || it.submissionState === "SUBMITTED"
+    ).length;
+    const remainingCount = Math.max(0, totalCount - submittedCount);
+    return {
+      cardinality,
+      totalCount,
+      submittedCount,
+      remainingCount,
+      allSubmitted: totalCount > 0 && submittedCount === totalCount,
+      hasUnsubmitted: remainingCount > 0,
+    };
+  }
+  const legacySubmitted = Boolean(
+    legacyExplanationItem?.isImmutable ||
+      legacyExplanationItem?.submissionState === "SUBMITTED"
+  );
+  return {
+    cardinality,
+    totalCount: 1,
+    submittedCount: legacySubmitted ? 1 : 0,
+    remainingCount: legacySubmitted ? 0 : 1,
+    allSubmitted: legacySubmitted,
+    hasUnsubmitted: !legacySubmitted,
+  };
+}
+
+/**
+ * Q03 + R11-F08 — Normalizes itemized ticketItems or legacy single explanationItem into a
+ * uniform readback list without fabricating items for an explicit empty `[]`.
+ */
+export function resolveTicketItemsForDisplay(
+  ticketItems?: AttendanceTicketItem[] | null,
+  legacyExplanationItem?: AttendanceTicketItem | null
+): AttendanceTicketItem[] {
+  const cardinality = resolveTicketCardinalityModel(ticketItems);
+  if (cardinality.kind === "ITEMIZED_EMPTY_INVALID") {
+    return [];
+  }
+  if (cardinality.isItemized) {
+    return cardinality.items;
+  }
+  if (legacyExplanationItem) {
+    return [legacyExplanationItem];
+  }
+  return [];
+}
+
+/**
+ * Q05 — Classifies attachment preview capability across IMAGE, VIDEO, PDF, DOC/DOCX.
+ */
+export type AttachmentPreviewKind =
+  | "IMAGE"
+  | "VIDEO"
+  | "PDF"
+  | "DOC_DOCX"
+  | "UNSUPPORTED";
+
+export function getAttachmentPreviewKind(
+  att: Pick<EvidenceAttachment, "category" | "extension" | "mimeType" | "fileName">
+): AttachmentPreviewKind {
+  const ext = (att.extension || "").toLowerCase();
+  const mime = (att.mimeType || "").toLowerCase();
+  const lowerName = (att.fileName || "").toLowerCase();
+
+  if (
+    att.category === "IMAGE" ||
+    mime.startsWith("image/") ||
+    [".jpg", ".jpeg", ".png", ".webp", ".heic"].includes(ext)
+  ) {
+    return "IMAGE";
+  }
+  if (
+    att.category === "VIDEO" ||
+    mime.startsWith("video/") ||
+    [".mp4", ".mov"].includes(ext)
+  ) {
+    return "VIDEO";
+  }
+  if (
+    ext === ".pdf" ||
+    mime === "application/pdf" ||
+    lowerName.endsWith(".pdf")
+  ) {
+    return "PDF";
+  }
+  if (
+    ext === ".doc" ||
+    ext === ".docx" ||
+    mime === "application/msword" ||
+    mime ===
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+    lowerName.endsWith(".doc") ||
+    lowerName.endsWith(".docx")
+  ) {
+    return "DOC_DOCX";
+  }
+  return "UNSUPPORTED";
+}
+
+const INTERNAL_STORAGE_PATH_PATTERN =
+  /^(s3:\/\/|gs:\/\/|file:\/\/|\/var\/|\/tmp\/|\/etc\/|\/home\/|C:\\)/i;
+
+export function isUnsafeInternalStorageReference(url?: string | null): boolean {
+  if (!url) return false;
+  return INTERNAL_STORAGE_PATH_PATTERN.test(url.trim());
+}
+
+/**
+ * Q05 + R1.1 F06 + R1.2 F10 — Checks attachment preview authorization & source lifecycle without
+ * exposing internal storage paths or trusting stale revoked blob: URLs over persisted/authoritative sources.
+ * NOTE: Client-side metadata checks are UI guardrails only, NOT proof of server authorization.
+ */
+export function evaluateAttachmentPreviewAccess(
+  att: EvidenceAttachment,
+  context: {
+    expectedEmployeeId?: string;
+    expectedTicketId?: string | null;
+    expectedTicketItemId?: string | null;
+    hasLocalBlob?: boolean;
+    /** R11-F10: True when authoritative submitted binary was retrieved via auth-checked adapter */
+    hasAuthoritativeSubmittedBlob?: boolean;
+    /** Signals that a transient blob: previewUrl was detected as revoked/unreachable */
+    isPreviewUrlRevoked?: boolean;
+  }
+): {
+  allowed: boolean;
+  reasonCode?:
+    | "UNAUTHORIZED_OWNER"
+    | "TICKET_SCOPE_MISMATCH"
+    | "ACCESS_EXPIRED"
+    | "UNSAFE_STORAGE_PATH"
+    | "MISSING_LOCAL_BLOB"
+    | "REVOKED_OBJECT_URL"
+    | "NO_PREVIEW_SOURCE";
+  safeRemoteUrl?: string | null;
+  sourceKind?:
+    | "AUTHORIZED_REMOTE"
+    | "AUTHORITATIVE_SUBMITTED_BLOB"
+    | "LOCAL_BLOB"
+    | "LIVE_PREVIEW_URL";
+} {
+  if (
+    context.expectedEmployeeId &&
+    att.employeeId &&
+    att.employeeId !== context.expectedEmployeeId
+  ) {
+    return { allowed: false, reasonCode: "UNAUTHORIZED_OWNER" };
+  }
+  if (
+    context.expectedTicketId &&
+    att.ticketId &&
+    att.ticketId !== context.expectedTicketId
+  ) {
+    return { allowed: false, reasonCode: "TICKET_SCOPE_MISMATCH" };
+  }
+  if (
+    context.expectedTicketItemId &&
+    att.ticketItemId &&
+    att.ticketItemId !== context.expectedTicketItemId
+  ) {
+    return { allowed: false, reasonCode: "TICKET_SCOPE_MISMATCH" };
+  }
+  if (att.accessExpired) {
+    return { allowed: false, reasonCode: "ACCESS_EXPIRED" };
+  }
+  if (att.authorizedAccessExpiresAt) {
+    const expMs = Date.parse(att.authorizedAccessExpiresAt);
+    if (Number.isFinite(expMs) && expMs <= Date.now()) {
+      return { allowed: false, reasonCode: "ACCESS_EXPIRED" };
+    }
+  }
+
+  // 1. Prefer authorized remote backend URL when available (never internal storage paths)
+  if (att.authorizedAccessUrl) {
+    if (isUnsafeInternalStorageReference(att.authorizedAccessUrl)) {
+      return { allowed: false, reasonCode: "UNSAFE_STORAGE_PATH" };
+    }
+    return {
+      allowed: true,
+      safeRemoteUrl: att.authorizedAccessUrl,
+      sourceKind: "AUTHORIZED_REMOTE",
+    };
+  }
+
+  // 2. R11-F10: Submitted evidence retrieved via authoritative auth-checked adapter
+  // (separate from Draft Binary Ownership so reopening submitted evidence works after Draft cleanup)
+  if (context.hasAuthoritativeSubmittedBlob) {
+    return {
+      allowed: true,
+      safeRemoteUrl: null,
+      sourceKind: "AUTHORITATIVE_SUBMITTED_BLOB",
+    };
+  }
+
+  // 3. When localBlobKey exists, ALWAYS rely on fresh local Blob hydration rather than
+  // trusting a potentially revoked transient blob: previewUrl (F06)
+  if (att.localBlobKey) {
+    if (context.hasLocalBlob) {
+      return {
+        allowed: true,
+        safeRemoteUrl: null,
+        sourceKind: "LOCAL_BLOB",
+      };
+    }
+    return { allowed: false, reasonCode: "MISSING_LOCAL_BLOB" };
+  }
+
+  // 4. Fallback to explicit previewUrl (only when safe & not revoked)
+  if (att.previewUrl) {
+    if (isUnsafeInternalStorageReference(att.previewUrl)) {
+      return { allowed: false, reasonCode: "UNSAFE_STORAGE_PATH" };
+    }
+    if (att.previewUrl.startsWith("blob:") && context.isPreviewUrlRevoked) {
+      return { allowed: false, reasonCode: "REVOKED_OBJECT_URL" };
+    }
+    return {
+      allowed: true,
+      safeRemoteUrl: att.previewUrl,
+      sourceKind: "LIVE_PREVIEW_URL",
+    };
+  }
+
+  if (context.hasLocalBlob) {
+    return {
+      allowed: true,
+      safeRemoteUrl: null,
+      sourceKind: "LOCAL_BLOB",
+    };
+  }
+
+  return { allowed: false, reasonCode: "NO_PREVIEW_SOURCE" };
+}
+
+/**
+ * F02 — Derive presentation-only multi-item submission progress.
+ * NEVER creates a new persisted Backend Ticket status.
+ */
+export function deriveMultiItemSubmissionProgress(
+  items: Array<{
+    isImmutable?: boolean;
+    isSubmitted?: boolean;
+    submissionState?: string;
+    submitStatus?: "IDLE" | "SUBMITTING" | "SUBMITTED" | "FAILED";
+  }>
+): {
+  derivedUiState: DerivedMultiItemUiState;
+  totalCount: number;
+  submittedCount: number;
+  failedCount: number;
+  remainingCount: number;
+} {
+  const totalCount = items.length;
+  let submittedCount = 0;
+  let failedCount = 0;
+  for (const item of items) {
+    const isDone =
+      Boolean(item.isImmutable) ||
+      Boolean(item.isSubmitted) ||
+      item.submissionState === "SUBMITTED" ||
+      item.submitStatus === "SUBMITTED";
+    if (isDone) {
+      submittedCount += 1;
+    } else if (item.submitStatus === "FAILED") {
+      failedCount += 1;
+    }
+  }
+  const remainingCount = Math.max(0, totalCount - submittedCount);
+  const derivedUiState: DerivedMultiItemUiState =
+    totalCount > 0 && submittedCount === totalCount
+      ? "ALL_SUBMITTED"
+      : submittedCount > 0
+      ? "PARTIALLY_SUBMITTED"
+      : "NOT_SUBMITTED";
+  return {
+    derivedUiState,
+    totalCount,
+    submittedCount,
+    failedCount,
+    remainingCount,
+  };
+}
+
+/**
+ * F04 — Monotonic reconciliation for multi-item TicketItems.
+ * Prevents stale closures or delayed out-of-order responses from overwriting or
+ * downgrading an already-submitted immutable item back to NOT_SUBMITTED.
+ */
+export function reconcileTicketItemsMonotonically(
+  currentItems: AttendanceTicketItem[] | undefined,
+  incomingSubmittedItem: AttendanceTicketItem | null,
+  authoritativeServerItems?: AttendanceTicketItem[] | null
+): AttendanceTicketItem[] | undefined {
+  const baseList =
+    currentItems && currentItems.length > 0
+      ? currentItems
+      : authoritativeServerItems && authoritativeServerItems.length > 0
+      ? authoritativeServerItems
+      : undefined;
+  if (!baseList) return currentItems;
+
+  const serverMap = new Map<string, AttendanceTicketItem>();
+  if (Array.isArray(authoritativeServerItems)) {
+    for (const srv of authoritativeServerItems) {
+      serverMap.set(srv.itemId, srv);
+    }
+  }
+
+  return baseList.map((existing) => {
+    const existingLocked =
+      Boolean(existing.isImmutable) || existing.submissionState === "SUBMITTED";
+    const srv = serverMap.get(existing.itemId);
+    const srvLocked =
+      Boolean(srv?.isImmutable) || srv?.submissionState === "SUBMITTED";
+
+    // Priority 1: If this is the item just committed, apply it (unless existing was already locked with snapshot)
+    if (incomingSubmittedItem && existing.itemId === incomingSubmittedItem.itemId) {
+      if (existingLocked && existing.submittedSnapshot) {
+        return existing;
+      }
+      return {
+        ...existing,
+        ...incomingSubmittedItem,
+        itemType: incomingSubmittedItem.itemType ?? existing.itemType,
+        itemTitle: incomingSubmittedItem.itemTitle ?? existing.itemTitle,
+        deviationContext:
+          incomingSubmittedItem.deviationContext ?? existing.deviationContext,
+        isEmbeddedMissingOut:
+          incomingSubmittedItem.isEmbeddedMissingOut ??
+          existing.isEmbeddedMissingOut,
+        systemClosureNote:
+          incomingSubmittedItem.systemClosureNote ?? existing.systemClosureNote,
+        isImmutable: true,
+        submissionState: "SUBMITTED",
+      };
+    }
+
+    // Priority 2: Monotonic preservation — NEVER downgrade an already-locked local item
+    if (existingLocked) {
+      return existing;
+    }
+
+    // Priority 3: Promote to server-authoritative submitted snapshot if backend already confirmed it
+    if (srv && srvLocked) {
+      return {
+        ...existing,
+        ...srv,
+        itemType: srv.itemType ?? existing.itemType,
+        itemTitle: srv.itemTitle ?? existing.itemTitle,
+        deviationContext: srv.deviationContext ?? existing.deviationContext,
+        isEmbeddedMissingOut:
+          srv.isEmbeddedMissingOut ?? existing.isEmbeddedMissingOut,
+        systemClosureNote: srv.systemClosureNote ?? existing.systemClosureNote,
+        isImmutable: true,
+        submissionState: "SUBMITTED",
+      };
+    }
+
+    return existing;
+  });
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+
+

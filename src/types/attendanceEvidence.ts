@@ -123,12 +123,50 @@ export interface RawAttendanceFacts {
   isOperationalNonPenaltyClosure?: boolean;
 }
 
+export type TicketItemViolationType =
+  | "LATE_IN"
+  | "EARLY_OUT"
+  | "LATE_OUT"
+  | "MISSING_IN"
+  | "MISSING_OUT"
+  | "MISSING_BOTH"
+  | "SECURITY_VIOLATION"
+  | "ADHOC_CONTEXT"
+  | "EMBEDDED_MISSING_OUT";
+
+/**
+ * Server-derived time deviation / threshold read-only context (Q01 / Q02).
+ * Frontend MUST NEVER fabricate threshold defaults or allow employee edits to
+ * Approved In/Out, Payable Minutes, or claimedAdjustmentMinutes.
+ */
+export interface TimeDeviationContext {
+  deviationType: "LATE_IN" | "EARLY_OUT" | "LATE_OUT";
+  /** Backend-derived deviation duration in minutes (null/undefined if unavailable) */
+  actualDeviationMinutes?: number | null;
+  /** Backend-derived threshold in minutes (null/undefined if policy threshold is unresolved) */
+  thresholdMinutes?: number | null;
+  /**
+   * Backend-derived Late Out OT eligible minutes:
+   * EligibleOTMinutes = MAX(0, LateOutMinutes - LateOutThreshold).
+   * Undefined/null when threshold or deviation is unavailable.
+   */
+  eligibleOtMinutes?: number | null;
+  /** Indicates whether threshold/OT calculation came from resolved backend policy */
+  isThresholdResolved?: boolean;
+  /** Late Out OT approval policy — all-or-none Manager decision */
+  otApprovalPolicy?: "ALL_OR_NONE";
+}
+
+export type MultiItemSubmissionContractStatus = "CONTRACT_PENDING";
+
 export interface EvidenceAttachment {
   localId: string;
   /** Backend authoritative attachment ID (only populated by server / mock adapter) */
   attachmentId?: string;
   /** Bound authoritative ticketId; null only when stored in PROVISIONAL_UNBOUND Security Draft */
   ticketId: string | null;
+  /** Optional TicketItem ownership binding for multi-item tickets (Q03) */
+  ticketItemId?: string | null;
   employeeId: string;
   fileName: string;
   mimeType: string;
@@ -140,6 +178,12 @@ export interface EvidenceAttachment {
   validatedAt?: string;
   validationError?: string;
   previewUrl?: string;
+  /** Authorized remote view/download URL returned by backend (never internal storage path) */
+  authorizedAccessUrl?: string;
+  /** Optional ISO expiry timestamp for presigned remote access URLs (F06) */
+  authorizedAccessExpiresAt?: string;
+  /** Flags whether a remote signed URL has expired or become inaccessible (Q05) */
+  accessExpired?: boolean;
   localBlobKey?: string;
   /** Explicitly flags mock-simulated server validation (RULE 07) */
   isMockSimulated?: boolean;
@@ -174,6 +218,16 @@ export interface AttendanceTicketItem {
   itemId: string;
   ticketId: string;
   idempotencyKey: string;
+  /** Specific violation / item classification for multi-item & time-violation tickets (Q01/Q02/Q03) */
+  itemType?: TicketItemViolationType;
+  /** Optional business-friendly item display label */
+  itemTitle?: string;
+  /** Optional server-derived deviation/threshold read-only context (Q01/Q02) */
+  deviationContext?: TimeDeviationContext | null;
+  /** True when this item represents an embedded Missing Out inside an Ad-hoc ticket (Q02) */
+  isEmbeddedMissingOut?: boolean;
+  /** Optional non-penalty operational closure explanation (e.g. STANDARD_SHIFT_OVERLAP) */
+  systemClosureNote?: string | null;
   submissionMode: SubmissionMode;
   submissionState: EmployeeSubmissionState;
   exceptionCategory?: ExceptionCategory;
@@ -397,6 +451,77 @@ export interface ProvisionalTravelContext {
   eligibilitySnapshot?: TravelEligibilityModel;
 }
 
+/**
+ * Derived UI-only presentation state for multi-item sequential submission (F02).
+ * NEVER persisted as a Backend Ticket status enum.
+ */
+export type DerivedMultiItemUiState =
+  | "NOT_SUBMITTED"
+  | "PARTIALLY_SUBMITTED"
+  | "ALL_SUBMITTED";
+
+/**
+ * R11-F08 — Unified client/adapter TicketItem cardinality classification.
+ * Ensures 1-item itemized tickets (`ticketItems.length === 1`) NEVER fall back to
+ * legacy itemId-less submission and 0-item arrays (`ticketItems = []`) never fabricate an item.
+ */
+export type TicketItemCardinalityKind =
+  | "LEGACY_SINGLE"
+  | "ITEMIZED_SINGLE"
+  | "ITEMIZED_MULTI"
+  | "ITEMIZED_EMPTY_INVALID";
+
+/**
+ * R11-F11 — Client-side offline draft storage durability classification.
+ * Logical presentation/persistence metadata ONLY — NEVER a persisted backend Ticket enum.
+ */
+export type OfflineStorageDurability =
+  | "DURABLE_SAVED"
+  | "MEMORY_ONLY"
+  | "SAVE_FAILED";
+
+export interface OfflineStorageSaveResult<T = void> {
+  outcome: OfflineStorageDurability;
+  record?: T;
+  errorMessage?: string;
+}
+
+/**
+ * R12-F02 / R12-F03 — Client-side post-commit draft cleanup lifecycle classification.
+ * Preserves strict separation between authoritative server commit and local persistence cleanup.
+ */
+export type DraftCleanupLifecycleState =
+  | "SERVER_COMMITTED"
+  | "LOCAL_CLEANUP_COMPLETED"
+  | "LOCAL_CLEANUP_FAILED";
+
+export interface DraftCleanupResult {
+  status: "CLEANED" | "SKIPPED" | "FAILED";
+  lifecycleState: DraftCleanupLifecycleState;
+  draftKey: string;
+  cleanedDraft: boolean;
+  cleanedBlobKeys: string[];
+  remainingItemIds: string[];
+  errorMessage?: string;
+}
+
+/**
+ * Per-item offline draft entry inside a multi-item OfflineDraftRecord (F01).
+ * Preserves item identity, mode, reason, category, isolated attachments, and stable idempotencyKey.
+ */
+export interface OfflineDraftItemPayload {
+  itemId: string;
+  itemType?: TicketItemViolationType;
+  submissionMode: SubmissionMode;
+  exceptionCategory?: ExceptionCategory;
+  reason: string;
+  attachments: EvidenceAttachment[];
+  idempotencyKey: string;
+  status: OfflineDraftStatus;
+  lastErrorCode?: string;
+  lastErrorMessage?: string;
+}
+
 export interface OfflineDraftRecord {
   draftKey: string;
   bindingState: OfflineDraftBindingState;
@@ -416,6 +541,8 @@ export interface OfflineDraftRecord {
     reason?: string;
     branchCommitmentConfirmed?: boolean;
     attachments: EvidenceAttachment[];
+    /** F01: Multi-item offline draft entries (additive; single-item and Travel drafts remain untouched) */
+    items?: OfflineDraftItemPayload[];
     // Travel claim fields
     travelSegmentId?: string;
     dispatchGroupId?: string;
@@ -428,6 +555,10 @@ export interface OfflineDraftRecord {
   };
   localBlobKeys: string[];
   status: OfflineDraftStatus;
+  /** R11-F11: Client-side persistence durability outcome for truthful UI reporting */
+  storageDurability?: Exclude<OfflineStorageDurability, "SAVE_FAILED">;
+  /** R12-F01: Strictly monotonic in-session logical revision counter for deterministic conflict resolution */
+  sessionRevision?: number;
   updatedAt: string;
   retryCount: number;
   lastErrorCode?: string;

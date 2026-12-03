@@ -51,6 +51,7 @@ import {
   resolveEffectiveTravelWindow,
   resolveTravelEligibilityFromEntities,
 } from "@/lib/evidenceValidation";
+import { getEmployeeTicketDisplayTitle } from "@/lib/attendancePresentationLabels";
 import { attendanceEvidenceApi } from "@/services/attendanceEvidenceAdapter";
 
 type AttState =
@@ -2968,6 +2969,7 @@ export default function Attendance() {
               <TicketExplanationForm
                 ticketId={showSecurityModal.ticket?.id ?? null}
                 ticketType="security_violation"
+                ticketTitle={getEmployeeTicketDisplayTitle("security_violation")}
                 employeeId={user?.id || "u1"}
                 shiftName={currentShift.shiftName}
                 scheduledTimeStr={currentShift.timeStr}
@@ -3036,10 +3038,18 @@ export default function Attendance() {
                     setShowSecurityModal(null);
                     setToast({
                       message: res.message,
-                      subMessage: "Phiếu đang chờ Quản lý cửa hàng phê duyệt.",
+                      subMessage:
+                        res.draftCleanupStatus === "FAILED" && res.draftCleanupNotice
+                          ? res.draftCleanupNotice
+                          : "Phiếu đang chờ Quản lý cửa hàng phê duyệt.",
                       type: "success",
                     });
-                    return { ok: true, message: res.message };
+                    return {
+                      ok: true,
+                      draftCleanupStatus: res.draftCleanupStatus,
+                      draftCleanupNotice: res.draftCleanupNotice,
+                      message: res.message,
+                    };
                   }
                   return {
                     ok: false,
@@ -3090,11 +3100,24 @@ export default function Attendance() {
 
               <TicketSubmissionReadback
                 ticketId={showViewTicketModal.id}
-                ticketTitle={getTicketDisplayTitle(
-                  showViewTicketModal.type,
-                  showViewTicketModal.deviationCode,
+                ticketTitle={
+                  showViewTicketModal.type === "security_violation" &&
                   showViewTicketModal.violationType
-                )}
+                    ? `Giải trình bảo mật (${
+                        showViewTicketModal.violationType === "GPS"
+                          ? "Vị trí GPS"
+                          : showViewTicketModal.violationType === "WIFI"
+                          ? "Wi-Fi cửa hàng"
+                          : "Thiết bị"
+                      })`
+                    : getEmployeeTicketDisplayTitle(
+                        showViewTicketModal.isAdhocTicket
+                          ? "ADHOC_ATTENDANCE"
+                          : showViewTicketModal.backendTicketTypeCode ||
+                              showViewTicketModal.deviationCode ||
+                              showViewTicketModal.type
+                      )
+                }
                 ticketStatusLabel={
                   showViewTicketModal.status === "APPROVED"
                     ? "Đã duyệt"
@@ -3104,13 +3127,16 @@ export default function Attendance() {
                     ? "Đã hủy"
                     : "Chờ duyệt"
                 }
+                employeeId={user?.id || "u1"}
                 shiftName={showViewTicketModal.relatedShift?.shiftName}
                 scheduledTimeStr={showViewTicketModal.relatedShift?.timeStr}
                 branchName={showViewTicketModal.relatedShift?.storeName}
                 workDateLabel={format(showViewTicketModal.date, "dd/MM/yyyy")}
                 rawAttendanceFacts={showViewTicketModal.rawAttendanceFacts}
+                deviationContext={showViewTicketModal.deviationContext}
                 legacyActualTimeNote={showViewTicketModal.actualTime}
                 explanationItem={showViewTicketModal.explanationItem}
+                ticketItems={showViewTicketModal.ticketItems}
                 travelClaim={showViewTicketModal.travelClaim}
                 decisionReadback={showViewTicketModal.decisionReadback}
                 fallbackReason={showViewTicketModal.reason}
@@ -3149,12 +3175,12 @@ export default function Attendance() {
                   </div>
                   <div>
                     <h3 className="text-sm font-bold text-slate-900">
-                      Giải trình Missing Check-In
+                      Giải trình thiếu giờ vào ca
                     </h3>
                     <p className="text-[11px] text-slate-500 font-medium">
                       {activeMissingInTicket
                         ? `Mã phiếu: ${activeMissingInTicket.id}`
-                        : "Hệ thống tự động ghi nhận thiếu Check-in"}
+                        : "Hệ thống tự động ghi nhận thiếu giờ vào ca"}
                     </p>
                   </div>
                 </div>
@@ -3169,6 +3195,7 @@ export default function Attendance() {
               <TicketExplanationForm
                 ticketId={activeMissingInTicket?.id ?? null}
                 ticketType="missing_check_in"
+                ticketTitle={getEmployeeTicketDisplayTitle("missing_check_in")}
                 employeeId={user?.id || "u1"}
                 shiftName={currentShift?.shiftName || activeMissingInTicket?.relatedShift?.shiftName}
                 scheduledTimeStr={currentShift?.timeStr || activeMissingInTicket?.relatedShift?.timeStr}
@@ -3248,10 +3275,18 @@ export default function Attendance() {
                     setScenario("missing_in_explained");
                     setToast({
                       message: "Đã gửi giải trình Missing Check-In",
-                      subMessage: "Bạn vẫn có thể Check-in lại bình thường trong thời gian diễn ra ca.",
+                      subMessage:
+                        res.draftCleanupStatus === "FAILED" && res.draftCleanupNotice
+                          ? res.draftCleanupNotice
+                          : "Bạn vẫn có thể Check-in lại bình thường trong thời gian diễn ra ca.",
                       type: "success",
                     });
-                    return { ok: true, message: res.message };
+                    return {
+                      ok: true,
+                      draftCleanupStatus: res.draftCleanupStatus,
+                      draftCleanupNotice: res.draftCleanupNotice,
+                      message: res.message,
+                    };
                   }
                   return {
                     ok: false,

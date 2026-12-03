@@ -37,7 +37,11 @@ import {
   type RawAttendanceFacts,
   type TravelEligibilityModel,
 } from "@/types/attendanceEvidence";
-import { isSystemGeneratedAttendanceTicket } from "@/lib/evidenceValidation";
+import {
+  computeTicketItemProgressSummary,
+  isSystemGeneratedAttendanceTicket,
+} from "@/lib/evidenceValidation";
+import { getEmployeeTicketDisplayTitle } from "@/lib/attendancePresentationLabels";
 import { attendanceEvidenceApi } from "@/services/attendanceEvidenceAdapter";
 
 const formatDateDDMMYYYY = (d: any): string => {
@@ -225,6 +229,14 @@ export default function Requests() {
   // T02 Attendance Explanation & Evidence Modal State (OB-02: zero manual time inputs)
   const [showAttendanceCorrectionModal, setShowAttendanceCorrectionModal] = useState(false);
   const [correctionTicket, setCorrectionTicket] = useState<AttendanceTicket | null>(null);
+  // F04: Derive latest reconciled ticket from AppContext state rather than stale modal copy
+  const activeCorrectionTicket = React.useMemo(
+    () =>
+      correctionTicket
+        ? attendanceTickets.find((t) => t.id === correctionTicket.id) || correctionTicket
+        : null,
+    [correctionTicket, attendanceTickets]
+  );
 
   // T06 Travel Reconciliation Modal State (B09 / G01)
   const [travelModalTicket, setTravelModalTicket] = useState<AttendanceTicket | null>(null);
@@ -673,7 +685,20 @@ export default function Requests() {
       return {
         id: att.id,
         type: "attendance_ticket",
-        title: getTicketDisplayTitle(att.type, att.deviationCode, att.violationType),
+        title:
+          att.type === "security_violation" && att.violationType
+            ? `Giải trình bảo mật (${
+                att.violationType === "GPS"
+                  ? "Vị trí GPS"
+                  : att.violationType === "WIFI"
+                  ? "Wi-Fi cửa hàng"
+                  : "Thiết bị"
+              })`
+            : getEmployeeTicketDisplayTitle(
+                att.isAdhocTicket
+                  ? "ADHOC_ATTENDANCE"
+                  : att.backendTicketTypeCode || att.deviationCode || att.type
+              ),
         date: formatDateDDMMYYYY(att.date),
         status: mappedStatus,
         statusLabel: statusLabel,
@@ -873,7 +898,7 @@ export default function Requests() {
       return {
         id: att.id,
         type: "missing_both",
-        title: "Thiếu dữ liệu chấm công (Missing Both)",
+        title: getEmployeeTicketDisplayTitle("missing_both"),
         date: formatDateDDMMYYYY(att.date),
         status: mappedStatus,
         statusLabel: statusLabel,
@@ -888,7 +913,80 @@ export default function Requests() {
         ticket: att,
         detail: {
           peer: "Hệ thống tự động ghi nhận",
-          msg: "Hệ thống không ghi nhận dữ liệu Check-in và Check-out cho ca làm việc này.",
+          msg: "Hệ thống không ghi nhận dữ liệu giờ vào và giờ ra cho ca làm việc này.",
+          relatedShift: att.relatedShift,
+          hours: att.relatedShift?.hours || 7,
+          minutes: (att.relatedShift?.hours || 7) * 60,
+          reason: att.reason,
+        },
+      };
+    });
+
+  // HH-780 Q01 / Q02 / Q03 / Q07: Surface actionable Time Violations, Ad-hoc, Security, and Missing In/Out tickets in "Xử lý"
+  const actionableAttendanceExplanationTickets = (attendanceTickets || [])
+    .filter(
+      (att) =>
+        att.type !== "missing_both" &&
+        att.type !== "travel_return" &&
+        att.status === "PENDING"
+    )
+    .map((att) => {
+      const progress = computeTicketItemProgressSummary(
+        att.ticketItems,
+        att.explanationItem
+      );
+      const hasMultiItems = progress.cardinality.isMultiItemUi;
+      const submittedItemCount = progress.submittedCount;
+      const totalItemCount = progress.totalCount;
+      const allSubmitted = progress.allSubmitted;
+
+      const displayTitle =
+        att.type === "security_violation" && att.violationType
+          ? `Giải trình bảo mật (${
+              att.violationType === "GPS"
+                ? "Vị trí GPS"
+                : att.violationType === "WIFI"
+                ? "Wi-Fi cửa hàng"
+                : "Thiết bị"
+            })`
+          : getEmployeeTicketDisplayTitle(
+              att.isAdhocTicket
+                ? "ADHOC_ATTENDANCE"
+                : att.backendTicketTypeCode || att.deviationCode || att.type
+            );
+
+      return {
+        id: att.id,
+        type: "attendance_action",
+        title: displayTitle,
+        date: formatDateDDMMYYYY(att.date),
+        status: att.isPeriodLocked
+          ? "locked"
+          : allSubmitted
+          ? "pending-manager"
+          : "action-needed",
+        statusLabel: att.isPeriodLocked
+          ? "Kỳ công đã khóa"
+          : allSubmitted
+          ? "Đã gửi giải trình"
+          : hasMultiItems && submittedItemCount > 0
+          ? `Đã gửi ${submittedItemCount}/${totalItemCount} mục`
+          : "Cần giải trình",
+        icon: Clock,
+        color: att.type === "security_violation" ? "text-amber-600" : "text-[#558BAD]",
+        isActionable: !att.isPeriodLocked && !allSubmitted,
+        isAllSubmitted: allSubmitted,
+        totalItemCount,
+        submittedItemCount,
+        isPeriodLocked: att.isPeriodLocked,
+        ticket: att,
+        detail: {
+          peer: att.isAdhocTicket
+            ? "Ca bổ sung đã đăng ký"
+            : att.type === "security_violation"
+            ? "Xác thực bảo mật chấm công"
+            : "Hệ thống chấm công ghi nhận",
+          msg: att.reason,
           relatedShift: att.relatedShift,
           hours: att.relatedShift?.hours || 7,
           minutes: (att.relatedShift?.hours || 7) * 60,
@@ -899,6 +997,7 @@ export default function Requests() {
 
   const combinedReceivedRequests = [
     ...actionableMissingBothTickets,
+    ...actionableAttendanceExplanationTickets,
     ...receivedRevs.filter((r) => r.type !== "missing_both"),
   ];
 
@@ -916,7 +1015,14 @@ export default function Requests() {
     if (filterType === "missing_both") return req.type === "missing_both";
     if (filterType === "forgot_in") return req.type === "forgot_in";
     if (filterType === "forgot_out") return req.type === "forgot_out";
-    if (filterType === "attendance") return req.type === "attendance_ticket" || req.type === "missing_both" || req.type === "forgot_in" || req.type === "forgot_out";
+    if (filterType === "attendance")
+      return (
+        req.type === "attendance_ticket" ||
+        req.type === "attendance_action" ||
+        req.type === "missing_both" ||
+        req.type === "forgot_in" ||
+        req.type === "forgot_out"
+      );
     return req.type === filterType;
   });
 
@@ -1648,6 +1754,78 @@ export default function Requests() {
                             <span>Tạo nghỉ phép</span>
                           </button>
                         </div>
+                      )}
+                    </div>
+                  )}
+
+                  {req.type === "attendance_action" && (req as any).ticket && (
+                    <div className="bg-white border border-slate-200 rounded-xl p-3 mb-3 space-y-2.5">
+                      <p className="text-xs text-slate-700 font-medium leading-relaxed bg-slate-50 p-2.5 rounded-lg border border-slate-100">
+                        {req.detail?.msg}
+                      </p>
+
+                      {req.detail?.relatedShift && (
+                        <div className="bg-[#F0F6FA]/60 border border-[#558BAD]/20 rounded-lg p-2.5 text-xs space-y-1">
+                          <div className="flex items-center justify-between gap-2 font-bold text-slate-900">
+                            <span className="truncate">
+                              {req.detail.relatedShift.shiftName} ({req.detail.relatedShift.timeStr})
+                            </span>
+                            {(req as any).totalItemCount > 1 && (
+                              <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-[#446E8A] border border-[#558BAD]/30">
+                                {(req as any).totalItemCount} mục
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-slate-600 font-medium text-[11px]">
+                            {req.detail.relatedShift.storeName} · Mã phiếu: <span className="font-mono font-semibold">{req.id}</span>
+                          </p>
+                        </div>
+                      )}
+
+                      {(req as any).isAllSubmitted ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedLeave({
+                              id: req.id,
+                              type: "attendance_ticket",
+                              title: req.title,
+                              date: req.date,
+                              status: "pending-manager",
+                              statusLabel: "Đã gửi giải trình",
+                              detail: {
+                                reason: (req as any).ticket?.reason || "",
+                                submittedAt:
+                                  (req as any).ticket?.submittedAt instanceof Date
+                                    ? format((req as any).ticket.submittedAt, "HH:mm, dd/MM/yyyy", { locale: vi })
+                                    : "N/A",
+                                branch: req.detail?.relatedShift?.storeName || "HMK Nguyễn Trãi",
+                                relatedShift: req.detail?.relatedShift,
+                                rawStatus: (req as any).ticket?.status || "PENDING",
+                              },
+                              originalTicket: (req as any).ticket,
+                            });
+                          }}
+                          className="w-full py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-lg text-xs transition-all flex items-center justify-center gap-1.5"
+                        >
+                          <span>Xem chi tiết đã gửi</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={Boolean((req as any).isPeriodLocked)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCorrectionTicket((req as any).ticket);
+                            setShowAttendanceCorrectionModal(true);
+                          }}
+                          className="w-full py-2.5 px-3 bg-[#558BAD] hover:bg-[#446E8A] disabled:opacity-50 text-white font-bold rounded-lg text-xs shadow-sm transition-all active:scale-[0.98] flex items-center justify-center gap-1.5"
+                        >
+                          <span>Giải trình / Gửi bằng chứng</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
                       )}
                     </div>
                   )}
@@ -2412,25 +2590,55 @@ export default function Requests() {
 
                   {selectedLeave.type === "attendance_ticket" && (() => {
                     const origTicket: AttendanceTicket | undefined =
-                      selectedLeave.originalTicket ||
-                      attendanceTickets.find((t) => t.id === selectedLeave.id);
+                      attendanceTickets.find((t) => t.id === selectedLeave.id) ||
+                      selectedLeave.originalTicket;
+                    const ticketProgress = origTicket
+                      ? computeTicketItemProgressSummary(
+                          origTicket.ticketItems,
+                          origTicket.explanationItem
+                        )
+                      : null;
+                    const hasUnsubmittedItems = Boolean(
+                      origTicket &&
+                        origTicket.status === "PENDING" &&
+                        !origTicket.isPeriodLocked &&
+                        origTicket.type !== "travel_return" &&
+                        ticketProgress?.hasUnsubmitted
+                    );
                     return (
                       <div className="space-y-3 pt-1">
                         <TicketSubmissionReadback
                           ticketId={selectedLeave.id}
                           ticketTitle={selectedLeave.title}
                           ticketStatusLabel={selectedLeave.statusLabel || "Chờ duyệt"}
+                          employeeId={user?.id || "u1"}
                           shiftName={origTicket?.relatedShift?.shiftName || selectedLeave.detail?.relatedShift?.shiftName}
                           scheduledTimeStr={origTicket?.relatedShift?.timeStr || selectedLeave.detail?.relatedShift?.timeStr}
                           branchName={origTicket?.relatedShift?.storeName || selectedLeave.detail?.branch}
                           workDateLabel={selectedLeave.date}
                           rawAttendanceFacts={origTicket?.rawAttendanceFacts}
+                          deviationContext={origTicket?.deviationContext}
                           legacyActualTimeNote={origTicket?.actualTime || selectedLeave.detail?.actualTime}
                           explanationItem={origTicket?.explanationItem}
+                          ticketItems={origTicket?.ticketItems}
                           travelClaim={origTicket?.travelClaim}
                           decisionReadback={origTicket?.decisionReadback}
                           fallbackReason={origTicket?.reason || selectedLeave.detail?.reason}
                         />
+                        {hasUnsubmittedItems && origTicket && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedLeave(null);
+                              setCorrectionTicket(origTicket);
+                              setShowAttendanceCorrectionModal(true);
+                            }}
+                            className="w-full py-2.5 bg-[#558BAD] hover:bg-[#446E8A] text-white font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5"
+                          >
+                            <span>Mở biểu mẫu giải trình</span>
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {origTicket?.travelEligibility &&
                           origTicket.travelEligibility.eligibilityState !== "RESOLVED" && (
                             <button
@@ -3350,7 +3558,7 @@ export default function Requests() {
 
       {/* MODAL: GIẢI TRÌNH & BẰNG CHỨNG CHẤM CÔNG (T02 — OB-02 ZERO MANUAL TIME INPUT) */}
       <AnimatePresence>
-        {showAttendanceCorrectionModal && correctionTicket && (
+        {showAttendanceCorrectionModal && activeCorrectionTicket && (
           <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-xs p-0 sm:p-4">
             <motion.div
               initial={{ opacity: 0, y: 100 }}
@@ -3366,13 +3574,23 @@ export default function Requests() {
                   </div>
                   <div>
                     <h3 className="font-bold text-gray-900 text-sm">
-                      {getTicketDisplayTitle(
-                        correctionTicket.type,
-                        correctionTicket.deviationCode,
-                        correctionTicket.violationType
-                      )}
+                      {activeCorrectionTicket.type === "security_violation" && activeCorrectionTicket.violationType
+                        ? `Giải trình bảo mật (${
+                            activeCorrectionTicket.violationType === "GPS"
+                              ? "Vị trí GPS"
+                              : activeCorrectionTicket.violationType === "WIFI"
+                              ? "Wi-Fi cửa hàng"
+                              : "Thiết bị"
+                          })`
+                        : getEmployeeTicketDisplayTitle(
+                            activeCorrectionTicket.isAdhocTicket
+                              ? "ADHOC_ATTENDANCE"
+                              : activeCorrectionTicket.backendTicketTypeCode ||
+                                  activeCorrectionTicket.deviationCode ||
+                                  activeCorrectionTicket.type
+                          )}
                     </h3>
-                    <p className="text-[11px] text-gray-500">Mã ticket: {correctionTicket.id}</p>
+                    <p className="text-[11px] text-gray-500">Mã phiếu: {activeCorrectionTicket.id}</p>
                   </div>
                 </div>
                 <button
@@ -3386,40 +3604,58 @@ export default function Requests() {
                 </button>
               </div>
 
-              {/* Body — Unified TicketExplanationForm (D01, D03, D04, OB-02, B03, B07, C01, OB-08) */}
+              {/* Body — Unified TicketExplanationForm (D01, D03, D04, OB-02, B03, B07, C01, OB-08, HH-780 Q01–Q09) */}
               <div className="p-5 overflow-y-auto">
                 <TicketExplanationForm
-                  ticketId={correctionTicket.id}
-                  ticketType={correctionTicket.type}
+                  ticketId={activeCorrectionTicket.id}
+                  ticketType={activeCorrectionTicket.type}
+                  ticketTitle={getEmployeeTicketDisplayTitle(
+                    activeCorrectionTicket.isAdhocTicket
+                      ? "ADHOC_ATTENDANCE"
+                      : activeCorrectionTicket.backendTicketTypeCode ||
+                          activeCorrectionTicket.deviationCode ||
+                          activeCorrectionTicket.type
+                  )}
                   employeeId={user?.id || "u1"}
-                  shiftName={correctionTicket.relatedShift?.shiftName}
-                  scheduledTimeStr={correctionTicket.relatedShift?.timeStr}
-                  branchName={correctionTicket.relatedShift?.storeName}
-                  workDateLabel={formatDateDDMMYYYY(correctionTicket.date)}
+                  shiftName={activeCorrectionTicket.relatedShift?.shiftName}
+                  scheduledTimeStr={activeCorrectionTicket.relatedShift?.timeStr}
+                  branchName={activeCorrectionTicket.relatedShift?.storeName}
+                  workDateLabel={formatDateDDMMYYYY(activeCorrectionTicket.date)}
                   rawAttendanceFacts={
-                    correctionTicket.rawAttendanceFacts ||
+                    activeCorrectionTicket.rawAttendanceFacts ||
                     ({
                       rawActualInTime: null,
                       rawActualOutTime: null,
-                      rawInStatus: correctionTicket.type === "missing_checkout" ? "RECORDED" : "MISSING",
+                      rawInStatus: activeCorrectionTicket.type === "missing_checkout" ? "RECORDED" : "MISSING",
                       rawOutStatus: "MISSING",
                     } satisfies RawAttendanceFacts)
                   }
+                  deviationContext={activeCorrectionTicket.deviationContext}
+                  ticketItems={activeCorrectionTicket.ticketItems}
                   missingDirection={
-                    correctionTicket.type === "missing_both"
+                    activeCorrectionTicket.type === "missing_both"
                       ? "BOTH"
-                      : correctionTicket.type === "missing_check_in" || correctionTicket.type === "forgot_in"
+                      : activeCorrectionTicket.type === "missing_check_in" ||
+                        (activeCorrectionTicket.type === "forgot_in" && !activeCorrectionTicket.deviationCode)
                       ? "IN"
-                      : correctionTicket.type === "missing_checkout" || correctionTicket.type === "forgot_out"
+                      : activeCorrectionTicket.type === "missing_checkout" ||
+                        (activeCorrectionTicket.type === "forgot_out" && !activeCorrectionTicket.deviationCode)
                       ? "OUT"
                       : null
                   }
-                  legacyActualTimeNote={correctionTicket.actualTime}
-                  isPeriodLocked={Boolean(correctionTicket.isPeriodLocked)}
-                  isImmutable={Boolean(correctionTicket.explanationItem?.isImmutable)}
+                  legacyActualTimeNote={activeCorrectionTicket.actualTime}
+                  isPeriodLocked={Boolean(activeCorrectionTicket.isPeriodLocked)}
+                  isImmutable={
+                    computeTicketItemProgressSummary(
+                      activeCorrectionTicket.ticketItems,
+                      activeCorrectionTicket.explanationItem
+                    ).allSubmitted
+                  }
                   onSubmit={async (payload) => {
                     const res = await submitTicketExplanation({
-                      ticketId: correctionTicket.id,
+                      ticketId: activeCorrectionTicket.id,
+                      itemId: payload.itemId,
+                      itemType: payload.itemType,
                       submissionMode: payload.submissionMode,
                       exceptionCategory: payload.exceptionCategory,
                       reasonText: payload.reason,
@@ -3428,10 +3664,34 @@ export default function Requests() {
                       confirmAttendanceCorrectionBranch: payload.branchCommitmentConfirmed,
                     });
                     if (res.success) {
-                      setShowAttendanceCorrectionModal(false);
-                      setCorrectionTicket(null);
-                      setToast({ message: res.message, type: "success" });
-                      return { ok: true, message: res.message };
+                      const postProgress = res.ticket
+                        ? computeTicketItemProgressSummary(
+                            res.ticket.ticketItems,
+                            res.ticket.explanationItem
+                          )
+                        : null;
+                      const shouldClose =
+                        !postProgress ||
+                        postProgress.allSubmitted ||
+                        Boolean(res.ticket?.isExplained);
+                      if (shouldClose) {
+                        setShowAttendanceCorrectionModal(false);
+                        setCorrectionTicket(null);
+                        setToast({
+                          message: res.message,
+                          subMessage:
+                            res.draftCleanupStatus === "FAILED"
+                              ? res.draftCleanupNotice
+                              : undefined,
+                          type: "success",
+                        });
+                      }
+                      return {
+                        ok: true,
+                        draftCleanupStatus: res.draftCleanupStatus,
+                        draftCleanupNotice: res.draftCleanupNotice,
+                        message: res.message,
+                      };
                     }
                     return {
                       ok: false,
@@ -3441,12 +3701,18 @@ export default function Requests() {
                   }}
                   onRetryDraft={async (draftKey) => {
                     const res = await retryOfflineDraft(draftKey);
-                    if (res.success) {
+                    if (res.success && !res.partialSuccess) {
                       setShowAttendanceCorrectionModal(false);
                       setCorrectionTicket(null);
                       setToast({ message: res.message, type: "success" });
+                    } else if (res.partialSuccess) {
+                      setToast({ message: res.message, type: "info" });
                     }
-                    return { ok: res.success, message: res.message };
+                    return {
+                      ok: res.success,
+                      partialSuccess: res.partialSuccess,
+                      message: res.message,
+                    };
                   }}
                   onCancel={() => {
                     setShowAttendanceCorrectionModal(false);
