@@ -40,6 +40,10 @@ import {
   type SubmitTravelClaimResponse,
 } from "@/services/attendanceEvidenceAdapter";
 import { offlineDraftStore } from "@/services/offlineDraftStore";
+import {
+  createHistoricalIdentitySnapshot,
+  type ShiftHistoricalIdentitySnapshot,
+} from "@/lib/shiftDisplayAdapter";
 
 export type WorkingBranch = {
   branchId: string;
@@ -208,8 +212,15 @@ export type AttendanceTicket = {
     timeStr: string;
     storeName: string;
     hours: number;
+    scheduledDurationMinutes?: number;
     isReturnShift?: boolean;
     isSupportShift?: boolean;
+    isAdhoc?: boolean;
+    instanceCode?: string | null;
+    instanceName?: string | null;
+    globalShiftId?: string | null;
+    hasGlobalShiftRelationship?: boolean;
+    identitySnapshot?: ShiftHistoricalIdentitySnapshot | null;
   };
   submittedAt: Date;
   status: AttendanceTicketStatus;
@@ -280,6 +291,11 @@ export type AffectedShiftSnapshot = {
   storeName?: string;
   hours?: number;
   scheduledDurationMinutes: number;
+  instanceCode?: string | null;
+  instanceName?: string | null;
+  globalShiftId?: string | null;
+  hasGlobalShiftRelationship?: boolean;
+  identitySnapshot?: ShiftHistoricalIdentitySnapshot | null;
 };
 
 export type LeaveRequest = {
@@ -417,6 +433,16 @@ export type Shift = {
   allowSwap?: boolean; // Mock flag allowing swap button testing anytime
   isAdhoc?: boolean;
   adhocReason?: string;
+  /** Canonical Shift Instance business code (Mã ca) — distinct from internal id */
+  instanceCode?: string | null;
+  /** Optional genuine Shift Instance name (Tên ca) — never fabricated or duplicated from Global Shift */
+  instanceName?: string | null;
+  /** Canonical Global Shift master reference (Ca chuẩn) */
+  globalShiftId?: string | null;
+  /** Explicitly false when Global Shift / Shift Group relationship does not apply (e.g. Ad-hoc shifts) */
+  hasGlobalShiftRelationship?: boolean;
+  /** Frozen identity snapshot for historical / approved shift integrity (§12) */
+  identitySnapshot?: ShiftHistoricalIdentitySnapshot | null;
 };
 
 export type ShiftBriefing = {
@@ -831,6 +857,9 @@ export const getCrDemoShifts = (baseDate?: Date): Shift[] => {
   return [
     {
       id: "shift_cr_demo_1_open",
+      instanceCode: "CA00000301",
+      instanceName: null, // TC11: Global Shift has name, Shift Instance has NO name
+      globalShiftId: "gs_0800_1500",
       date: targetDate,
       shiftName: "Ca Sáng — Có thể đăng ký",
       timeStr: "08:00 - 15:00",
@@ -865,6 +894,9 @@ export const getCrDemoShifts = (baseDate?: Date): Shift[] => {
     },
     {
       id: "shift_cr_demo_2_direct_cancel",
+      instanceCode: "CA00000302",
+      instanceName: "Ca chiều tiêu chuẩn NT-02", // TC09: All 6 fields populated
+      globalShiftId: "gs_1500_2200",
       date: targetDate,
       createdBy: "Nguyễn Trần Đăng Quang (Bạn)",
       createdAt: new Date(targetDate.getTime() - 24 * 3600 * 1000),
@@ -904,6 +936,9 @@ export const getCrDemoShifts = (baseDate?: Date): Shift[] => {
     },
     {
       id: "shift_cr_demo_3_pending_approval",
+      instanceCode: "CA00000303",
+      instanceName: null,
+      globalShiftId: "gs_1700_2300_sup",
       date: targetDate,
       createdBy: "Nguyễn Trần Đăng Quang (Bạn)",
       createdAt: new Date(targetDate.getTime() - 48 * 3600 * 1000),
@@ -943,6 +978,9 @@ export const getCrDemoShifts = (baseDate?: Date): Shift[] => {
     },
     {
       id: "shift_cr_demo_4_cancel_pending",
+      instanceCode: "CA00000304",
+      instanceName: "Ca gãy quầy thu ngân NT",
+      globalShiftId: "gs_1000_1500_split",
       date: targetDate,
       createdBy: "Nguyễn Trần Đăng Quang (Bạn)",
       createdAt: new Date(targetDate.getTime() - 48 * 3600 * 1000),
@@ -982,6 +1020,9 @@ export const getCrDemoShifts = (baseDate?: Date): Shift[] => {
     },
     {
       id: "shift_cr_demo_5_withdrawn",
+      instanceCode: "CA00000305",
+      instanceName: null, // TC12: Neither Global Shift Name nor Instance Name exists
+      globalShiftId: "gs_0730_1430",
       date: targetDate,
       createdBy: "Nguyễn Trần Đăng Quang (Bạn)",
       createdAt: new Date(targetDate.getTime() - 48 * 3600 * 1000),
@@ -1021,6 +1062,9 @@ export const getCrDemoShifts = (baseDate?: Date): Shift[] => {
     },
     {
       id: "shift_cr_demo_6_probation",
+      instanceCode: "CA00000306",
+      instanceName: "Ca tối đào tạo thử việc",
+      globalShiftId: "gs_1700_2300_sup",
       date: targetDate,
       createdBy: "Nguyễn Trần Đăng Quang (Bạn)",
       createdAt: new Date(targetDate.getTime() - 48 * 3600 * 1000),
@@ -1355,6 +1399,9 @@ const generateShifts = (): Shift[] => {
       // Case A: HMK Nguyễn Trãi — Eligible multi-skill (Tư vấn 1/3, Thu ngân 0/2)
       shifts.push({
         id: "reg_case_a_nguyentrai",
+        instanceCode: "CA00000401",
+        instanceName: null,
+        globalShiftId: "gs_0800_1500",
         date: day0,
         statusUpdatedAt: new Date(day0.getTime() - 24 * 3600 * 1000),
         shiftName: "Ca Sáng (Multi-Skill)",
@@ -1389,6 +1436,9 @@ const generateShifts = (): Shift[] => {
       // Case B: HMK Cầu Giấy — Eligible (Branch in active working branches + Skill Thu ngân)
       shifts.push({
         id: "reg_case_b_caugiay",
+        instanceCode: "CA00000402",
+        instanceName: "Ca chiều quầy Cầu Giấy",
+        globalShiftId: "gs_1500_2200",
         date: day1,
         statusUpdatedAt: new Date(day1.getTime() - 24 * 3600 * 1000),
         shiftName: "Ca Chiều (Cầu Giấy)",
@@ -1415,6 +1465,9 @@ const generateShifts = (): Shift[] => {
       // Case C: HMK Thủ Đức — Support Shift (Allowed across branches because isSupportShift: true)
       shifts.push({
         id: "reg_case_c_thuduc_support",
+        instanceCode: "CA00000403",
+        instanceName: "Ca hỗ trợ liên chi nhánh Thủ Đức",
+        globalShiftId: "gs_1700_2300_sup",
         date: day2,
         statusUpdatedAt: new Date(day2.getTime() - 24 * 3600 * 1000),
         shiftName: "Ca Tối (Hỗ trợ tăng cường)",
@@ -1442,6 +1495,9 @@ const generateShifts = (): Shift[] => {
       // Case D: HMK Bình Thạnh — OUTSIDE working branch (isSupportShift: false) -> Ineligible
       shifts.push({
         id: "reg_case_d_outside_branch",
+        instanceCode: "CA00000404",
+        instanceName: null,
+        globalShiftId: "gs_1500_2200",
         date: day2,
         statusUpdatedAt: new Date(day2.getTime() - 24 * 3600 * 1000),
         shiftName: "Ca Chiều (Bình Thạnh)",
@@ -1469,6 +1525,9 @@ const generateShifts = (): Shift[] => {
       // Case E: HMK Nguyễn Trãi — FULL CAPACITY (5/5 staff registered) -> Displays "Ca đã đầy" from outside
       shifts.push({
         id: "reg_case_e_full_capacity",
+        instanceCode: "CA00000405",
+        instanceName: null,
+        globalShiftId: "gs_0800_1500",
         date: day3,
         statusUpdatedAt: new Date(day3.getTime() - 24 * 3600 * 1000),
         shiftName: "Ca Sáng (Đã đủ người)",
@@ -1503,6 +1562,9 @@ const generateShifts = (): Shift[] => {
       // Case F: HMK Nguyễn Trãi — Slots matching user skills are FULL (Tư vấn 2/2 full, Kỹ thuật 0/1 not possessed)
       shifts.push({
         id: "reg_case_f_skill_slots_full",
+        instanceCode: "CA00000406",
+        instanceName: null,
+        globalShiftId: "gs_1500_2200",
         date: day4,
         statusUpdatedAt: new Date(day4.getTime() - 24 * 3600 * 1000),
         shiftName: "Ca Chiều (Hết slot Tư vấn)",
@@ -1537,6 +1599,9 @@ const generateShifts = (): Shift[] => {
       // Case G: HMK Nguyễn Trãi — WRONG SKILL (User only has Tư vấn & Thu ngân)
       shifts.push({
         id: "reg_case_g_wrong_skill",
+        instanceCode: "CA00000407",
+        instanceName: "Ca phòng đo thị lực tối",
+        globalShiftId: "gs_1800_2300_optom",
         date: day5,
         statusUpdatedAt: new Date(day5.getTime() - 24 * 3600 * 1000),
         shiftName: "Ca Tối (Khúc xạ viên)",
@@ -1563,6 +1628,9 @@ const generateShifts = (): Shift[] => {
       // Case H: HMK Nguyễn Trãi — PENDING registration (allows test of "Hủy đăng ký")
       shifts.push({
         id: "reg_case_h_pending",
+        instanceCode: "CA00000408",
+        instanceName: null,
+        globalShiftId: "gs_0800_1500",
         date: day5,
         statusUpdatedAt: new Date(day5.getTime() - 24 * 3600 * 1000),
         shiftName: "Ca Sáng (Đang chờ duyệt)",
@@ -1590,6 +1658,9 @@ const generateShifts = (): Shift[] => {
       // Case I: HMK Nguyễn Trãi — Weekend Overtime (Ca Tăng ca cuối tuần)
       shifts.push({
         id: "reg_case_i_overtime",
+        instanceCode: "CA00000409",
+        instanceName: "Ca cao điểm cuối tuần NT",
+        globalShiftId: "gs_1700_2100_ot",
         date: day5,
         statusUpdatedAt: new Date(day5.getTime() - 24 * 3600 * 1000),
         shiftName: "Ca Tăng ca cuối tuần (OT)",
@@ -1616,6 +1687,9 @@ const generateShifts = (): Shift[] => {
       // Case J: HMK Nguyễn Trãi — Full Shift without slots (Ca đã đầy không chia slot)
       shifts.push({
         id: "reg_case_j_no_slots_full",
+        instanceCode: "CA00000410",
+        instanceName: null,
+        globalShiftId: "gs_1500_2200",
         date: day6,
         statusUpdatedAt: new Date(day6.getTime() - 24 * 3600 * 1000),
         shiftName: "Ca Chiều (Đã đủ định biên)",
@@ -1632,6 +1706,9 @@ const generateShifts = (): Shift[] => {
       // Case K: HMK Nguyễn Trãi — Split Shift (Ca Gãy giờ ăn trưa)
       shifts.push({
         id: "reg_case_k_split_shift",
+        instanceCode: "CA00000411",
+        instanceName: null,
+        globalShiftId: "gs_1000_1400_lunch",
         date: day6,
         statusUpdatedAt: new Date(day6.getTime() - 24 * 3600 * 1000),
         shiftName: "Ca Gãy (Trưa cao điểm)",
@@ -1658,6 +1735,9 @@ const generateShifts = (): Shift[] => {
       // Case L: HMK Cầu Giấy — Support shift (Ca Hỗ trợ chi nhánh)
       shifts.push({
         id: "reg_case_l_support_cg",
+        instanceCode: "CA00000412",
+        instanceName: "Ca hỗ trợ chi nhánh Cầu Giấy",
+        globalShiftId: "gs_1700_2300_sup",
         date: day6,
         statusUpdatedAt: new Date(day6.getTime() - 24 * 3600 * 1000),
         shiftName: "Ca Tối (Hỗ trợ chi nhánh Cầu Giấy)",
@@ -1690,8 +1770,8 @@ const generateShifts = (): Shift[] => {
 
       // Add 2 shifts per day for variety
       const types = [
-        { name: "Ca Sáng", time: "08:00 - 15:00", hours: 7, tag: "Tư vấn", tagId: "sk-tuvan" },
-        { name: "Ca Chiều", time: "15:00 - 22:00", hours: 7, tag: "Thu ngân", tagId: "sk-thungan" },
+        { name: "Ca Sáng", time: "08:00 - 15:00", hours: 7, tag: "Tư vấn", tagId: "sk-tuvan", globalShiftId: "gs_0800_1500" },
+        { name: "Ca Chiều", time: "15:00 - 22:00", hours: 7, tag: "Thu ngân", tagId: "sk-thungan", globalShiftId: "gs_1500_2200" },
       ];
 
       types.forEach((type, i) => {
@@ -1704,9 +1784,14 @@ const generateShifts = (): Shift[] => {
           : weekOffset === 0
           ? "PUBLISHED"
           : "OPEN_FOR_REGISTRATION";
+        const weekCodeTag = weekOffset < 0 ? "P1" : weekOffset === 0 ? "C0" : `F${weekOffset}`;
+        const seqNum = (Math.abs(weekOffset) + 1) * 100 + dayOffset * 10 + (i + 1);
         
         shifts.push({
           id: `${statusPrefix}_${weekOffset}_${dayOffset}_${i}`,
+          instanceCode: `CA-${weekCodeTag}-${String(seqNum).padStart(4, "0")}`,
+          instanceName: null,
+          globalShiftId: type.globalShiftId,
           date,
           statusUpdatedAt: new Date(date.getTime() - 24 * 3600 * 1000),
           shiftName: type.name,
@@ -1768,6 +1853,9 @@ const generateShifts = (): Shift[] => {
 
   finalShifts.push({
     id: `case_approved_today`,
+    instanceCode: "CA00000222",
+    instanceName: "Ca sáng vận hành Nguyễn Trãi", // TC09: All 6 fields populated
+    globalShiftId: "gs_0800_1500",
     date: today,
     createdBy: "Phan Hải Đăng (CHT)",
     createdAt: new Date(today.getTime() - 3 * 24 * 3600 * 1000 + 8 * 3600 * 1000),
@@ -1785,9 +1873,35 @@ const generateShifts = (): Shift[] => {
     assignedSkillTagId: "Tư vấn",
   });
 
+  // 1.5-hour Midday Shift (11:30 - 13:00 -> 1 giờ 30 phút, §8.3 non-rounded duration + TC13 long BAQC code)
+  finalShifts.push({
+    id: `case_midday_90m_today`,
+    instanceCode: "BAQC-LVR54J2-4571111",
+    instanceName: "[BA_QC_TEST] LVR54J2 4571111",
+    globalShiftId: "gs_1130_1300",
+    date: today,
+    createdBy: "Phan Hải Đăng (CHT)",
+    createdAt: new Date(today.getTime() - 2 * 24 * 3600 * 1000 + 9 * 3600 * 1000),
+    statusUpdatedAt: new Date(today.getTime() - 24 * 3600 * 1000 + 10 * 3600 * 1000),
+    shiftName: "Ca Giữa Trưa",
+    timeStr: "11:30 - 13:00",
+    hours: 1.5,
+    currentStaff: 2,
+    maxStaff: 2,
+    status: "approved",
+    allowSwap: false,
+    storeName: "HMK Nguyễn Trãi",
+    branchId: "br-nt",
+    skillTag: "Tư vấn",
+    assignedSkillTagId: "Tư vấn",
+  });
+
   // Dedicated Shift for testing Shift Swap UI anytime
   finalShifts.push({
     id: `case_swap_test_today`,
+    instanceCode: "CA00000223",
+    instanceName: null, // TC11: Global Shift has name, Shift Instance has NO name
+    globalShiftId: "gs_1500_2200",
     date: today,
     createdBy: "Phan Hải Đăng (CHT)",
     createdAt: new Date(today.getTime() - 3 * 24 * 3600 * 1000 + 8 * 3600 * 1000),
@@ -1805,9 +1919,12 @@ const generateShifts = (): Shift[] => {
     assignedSkillTagId: "Tư vấn",
   });
 
-  // Normal assignment at HMK Cầu Giấy as Thu ngân
+  // Normal assignment at HMK Cầu Giấy as Thu ngân (TC10: Global Shift WITHOUT name, Shift Instance WITH name)
   finalShifts.push({
     id: `case_approved_cg_today`,
+    instanceCode: "CA00000224",
+    instanceName: "Ca tối quầy thu ngân Cầu Giấy",
+    globalShiftId: "gs_1800_2200_noname",
     date: today,
     createdBy: "Lê Hoàng Yến (QL Khu Vực)",
     createdAt: new Date(today.getTime() - 4 * 24 * 3600 * 1000 + 10 * 3600 * 1000),
@@ -1828,6 +1945,9 @@ const generateShifts = (): Shift[] => {
   // Temporary Support assignment at HMK Thủ Đức (linked cleanly to morning home shift)
   finalShifts.push({
     id: `case_support_td_today`,
+    instanceCode: "CA00000225",
+    instanceName: "Ca hỗ trợ liên chi nhánh Thủ Đức",
+    globalShiftId: "gs_1700_2300_sup",
     date: today,
     createdBy: "Phan Hải Đăng (CHT)",
     createdAt: new Date(today.getTime() - 2 * 24 * 3600 * 1000 + 11 * 3600 * 1000),
@@ -1847,9 +1967,13 @@ const generateShifts = (): Shift[] => {
     assignedSkillTagId: "Thu ngân",
   });
 
-  // Adhoc / Overtime Shift for testing Attendance & QC verification
+  // Adhoc / Overtime Shift for testing Attendance & QC verification (TC14: No Global Shift relationship -> "Không áp dụng")
   finalShifts.push({
     id: `adhoc_today_demo`,
+    instanceCode: "CA-ADHOC-20261220-01",
+    instanceName: "Ca bổ sung tăng viện cuối tuần",
+    globalShiftId: null,
+    hasGlobalShiftRelationship: false,
     date: today,
     createdBy: "Phan Hải Đăng (CHT)",
     createdAt: new Date(today.getTime() - 14 * 3600 * 1000),
@@ -1868,9 +1992,12 @@ const generateShifts = (): Shift[] => {
     assignedSkillTagId: "Tư vấn",
   });
 
-  // Return Shift after buddy store support
+  // Return Shift after buddy store support (TC12: Neither Global Shift Name nor Instance Name exists)
   finalShifts.push({
     id: `case_return_today`,
+    instanceCode: "CA00000226",
+    instanceName: null,
+    globalShiftId: "gs_1900_2200_ret",
     date: today,
     createdBy: "Hệ thống (Auto-schedule)",
     createdAt: new Date(today.getTime() - 2 * 24 * 3600 * 1000),
@@ -1894,6 +2021,20 @@ const generateShifts = (): Shift[] => {
 
   finalShifts.push({
     id: `case_cancelled_today`,
+    instanceCode: "CA00000227",
+    instanceName: null,
+    globalShiftId: "gs_legacy_inactive_0800_1500",
+    identitySnapshot: {
+      instanceCode: "CA00000227",
+      instanceName: null,
+      globalShiftId: "gs_1700_2300_sup",
+      globalShiftCode: "GS-1700-0600",
+      globalShiftName: "Ca điều phối tối 6 giờ",
+      shiftGroupId: "SG-OPS-SUP",
+      shiftGroupCode: "OPS-SUP",
+      shiftGroupName: "Khối điều phối hỗ trợ",
+      hasGlobalShiftRelationship: true,
+    },
     date: today,
     createdBy: "Nguyễn Trần Đăng Quang (Bạn)",
     createdAt: new Date(today.getTime() - 3 * 24 * 3600 * 1000),
@@ -1912,6 +2053,9 @@ const generateShifts = (): Shift[] => {
 
   finalShifts.push({
     id: `case_handshake_today`,
+    instanceCode: "CA00000228",
+    instanceName: "Điều động kẹp ca A → B → A",
+    globalShiftId: "gs_0800_1800_dispatch",
     date: today,
     createdBy: "Lê Hoàng Yến (QL Khu Vực)",
     createdAt: new Date(today.getTime() - 3 * 24 * 3600 * 1000),
@@ -1942,6 +2086,9 @@ const generateShifts = (): Shift[] => {
 
   finalShifts.push({
     id: `case_swap_tomorrow`,
+    instanceCode: "CA00000229",
+    instanceName: null,
+    globalShiftId: "gs_0000_0800_night",
     date: tomorrow,
     createdBy: "Phan Hải Đăng (CHT)",
     createdAt: new Date(tomorrow.getTime() - 3 * 24 * 3600 * 1000),
@@ -1961,6 +2108,9 @@ const generateShifts = (): Shift[] => {
 
   finalShifts.push({
     id: `case_approved_next_week`,
+    instanceCode: "CA00000230",
+    instanceName: null,
+    globalShiftId: "gs_0800_1500",
     date: nextWeekDay,
     createdBy: "Phan Hải Đăng (CHT)",
     createdAt: new Date(nextWeekDay.getTime() - 3 * 24 * 3600 * 1000),
@@ -1978,6 +2128,9 @@ const generateShifts = (): Shift[] => {
 
   finalShifts.push({
     id: `case_swap_test_next_week`,
+    instanceCode: "CA00000231",
+    instanceName: "Ca chiều Cầu Giấy tuần tới",
+    globalShiftId: "gs_1500_2200",
     date: nextWeekDay,
     createdBy: "Lê Hoàng Yến (QL Khu Vực)",
     createdAt: new Date(nextWeekDay.getTime() - 3 * 24 * 3600 * 1000),
@@ -2038,6 +2191,9 @@ const generateLeaveRequests = (): LeaveRequest[] => {
       affectedShiftsList: [
         {
           shiftId: "s-tomorrow-1",
+          instanceCode: "CA00000501",
+          instanceName: null,
+          globalShiftId: "gs_0800_1600_std8",
           date: tomorrow.toISOString().split("T")[0],
           shiftName: "Ca Sáng",
           timeStr: "08:00 - 16:00",
@@ -2068,6 +2224,9 @@ const generateLeaveRequests = (): LeaveRequest[] => {
       affectedShiftsList: [
         {
           shiftId: "s-lw-1",
+          instanceCode: "CA00000502",
+          instanceName: "Ca sáng thứ Hai tuần trước",
+          globalShiftId: "gs_0800_1500",
           date: lastWeek.toISOString().split("T")[0],
           shiftName: "Ca Sáng",
           timeStr: "08:00 - 15:00",
@@ -2077,6 +2236,9 @@ const generateLeaveRequests = (): LeaveRequest[] => {
         },
         {
           shiftId: "s-lw-2",
+          instanceCode: "CA00000503",
+          instanceName: null,
+          globalShiftId: "gs_1500_2200",
           date: lastWeek.toISOString().split("T")[0],
           shiftName: "Ca Tối",
           timeStr: "15:00 - 22:00",
@@ -2107,6 +2269,9 @@ const generateLeaveRequests = (): LeaveRequest[] => {
       affectedShiftsList: [
         {
           shiftId: "s-nw-1",
+          instanceCode: "CA00000504",
+          instanceName: null,
+          globalShiftId: "gs_0800_1600_std8",
           date: nextWeek.toISOString().split("T")[0],
           shiftName: "Ca Sáng",
           timeStr: "08:00 - 16:00",
@@ -2136,6 +2301,20 @@ const generateLeaveRequests = (): LeaveRequest[] => {
       affectedShiftsList: [
         {
           shiftId: "s-twa-1",
+          instanceCode: "CA00000505",
+          instanceName: null,
+          globalShiftId: "gs_legacy_inactive_0800_1500",
+          identitySnapshot: {
+            instanceCode: "CA00000505",
+            instanceName: null,
+            globalShiftId: "gs_legacy_inactive_0800_1500",
+            globalShiftCode: "GS-0800-0800-V1",
+            globalShiftName: "Ca hành chính chuẩn cũ",
+            shiftGroupId: "SG-LEGACY-2025",
+            shiftGroupCode: "RETAIL-V1",
+            shiftGroupName: "Khối bán lẻ tiêu chuẩn (Cũ)",
+            hasGlobalShiftRelationship: true,
+          },
           date: twoWeeksAgo.toISOString().split("T")[0],
           shiftName: "Ca Sáng",
           timeStr: "08:00 - 16:00",
@@ -2166,6 +2345,9 @@ const generateLeaveRequests = (): LeaveRequest[] => {
       affectedShiftsList: [
         {
           shiftId: "s-ar-1",
+          instanceCode: "CA00000506",
+          instanceName: "Ca kiểm kê định kỳ NT",
+          globalShiftId: "gs_0800_1600_std8",
           date: new Date(today.getTime() + 1000 * 60 * 60 * 24 * 10).toISOString().split("T")[0],
           shiftName: "Ca Sáng",
           timeStr: "08:00 - 16:00",
@@ -2255,6 +2437,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       useAnnualLeaveIntent: false,
       relatedShift: {
         id: "s-mb-301",
+        instanceCode: "CA00000601",
+        instanceName: "Ca sáng Nguyễn Trãi (02/08)",
+        globalShiftId: "gs_0800_1500",
         shiftName: "Ca Sáng",
         timeStr: "08:00 - 15:00",
         storeName: "HMK Nguyễn Trãi",
@@ -2277,6 +2462,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       useAnnualLeaveIntent: false,
       relatedShift: {
         id: "s-tv-401",
+        instanceCode: "CA00000602",
+        instanceName: null,
+        globalShiftId: "gs_0800_1500",
         shiftName: "Ca Sáng",
         timeStr: "08:00 - 15:00",
         storeName: "HMK Nguyễn Trãi",
@@ -2344,6 +2532,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       useAnnualLeaveIntent: false,
       relatedShift: {
         id: "s-tv-402",
+        instanceCode: "CA00000603",
+        instanceName: null,
+        globalShiftId: "gs_1500_2200",
         shiftName: "Ca Chiều",
         timeStr: "15:00 - 22:00",
         storeName: "HMK Nguyễn Trãi",
@@ -2382,6 +2573,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       useAnnualLeaveIntent: false,
       relatedShift: {
         id: "adhoc_today_demo",
+        instanceCode: "CA-ADHOC-20261220-01",
+        instanceName: "Ca bổ sung tăng viện cuối tuần",
+        globalShiftId: null,
+        hasGlobalShiftRelationship: false,
+        isAdhoc: true,
         shiftName: "Đăng ký ca bổ sung (Tăng ca QC)",
         timeStr: "13:00 - 15:00",
         storeName: "HMK Nguyễn Trãi",
@@ -2447,6 +2643,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       useAnnualLeaveIntent: false,
       relatedShift: {
         id: "case_approved_today",
+        instanceCode: "CA00000222",
+        instanceName: "Ca sáng vận hành Nguyễn Trãi",
+        globalShiftId: "gs_0800_1500",
         shiftName: "Ca Sáng",
         timeStr: "08:00 - 15:00",
         storeName: "HMK Nguyễn Trãi",
@@ -2793,15 +2992,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
         date: targetSession.date instanceof Date ? targetSession.date : new Date(),
         reason: "Hệ thống tự đóng ca do quá ngưỡng — chưa ghi nhận Check-out thực tế.",
         useAnnualLeaveIntent: false,
-        relatedShift: {
-          id: targetSession.shiftId,
-          shiftName: targetSession.shiftName,
-          timeStr: targetSession.timeStr,
-          storeName: targetSession.storeName,
-          hours: targetSession.hours,
-          isSupportShift: targetSession.isSupportShift,
-          isReturnShift: targetSession.isReturnShift,
-        },
+        relatedShift: (() => {
+          const matchedShift = availableShifts.find((s) => s.id === targetSession.shiftId);
+          return {
+            id: targetSession.shiftId,
+            shiftName: targetSession.shiftName,
+            timeStr: targetSession.timeStr,
+            storeName: targetSession.storeName,
+            hours: targetSession.hours,
+            isSupportShift: targetSession.isSupportShift,
+            isReturnShift: targetSession.isReturnShift,
+            isAdhoc: Boolean(targetSession.isAdhoc || matchedShift?.isAdhoc),
+            instanceCode: matchedShift?.instanceCode ?? null,
+            instanceName: matchedShift?.instanceName ?? null,
+            globalShiftId: matchedShift?.globalShiftId ?? null,
+            hasGlobalShiftRelationship: matchedShift?.hasGlobalShiftRelationship,
+            identitySnapshot: matchedShift ? createHistoricalIdentitySnapshot(matchedShift) : null,
+          };
+        })(),
         rawAttendanceFacts: {
           rawActualInTime: checkInHHmm,
           rawActualOutTime: null,
@@ -3793,12 +4001,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     // Default maximum duration logic or similar
     const shiftEnd = new Date(shiftStart.getTime() + 8 * 60 * 60 * 1000); // 8 hours max
 
+    const adhocSeq = Date.now().toString().slice(-6);
     const newShift: Shift = {
       id: `adhoc_${Date.now()}`,
+      instanceCode: `CA-ADHOC-${adhocSeq}`,
+      instanceName: null,
+      globalShiftId: null,
+      hasGlobalShiftRelationship: false,
       date: shiftStart,
       statusUpdatedAt: new Date(),
       shiftName: "Ca Đột Xuất",
-      timeStr: `${shiftStart.getHours()}:${shiftStart.getMinutes().toString().padStart(2, "0")} - ${shiftEnd.getHours()}:${shiftEnd.getMinutes().toString().padStart(2, "0")}`,
+      timeStr: `${shiftStart.getHours().toString().padStart(2, "0")}:${shiftStart.getMinutes().toString().padStart(2, "0")} - ${shiftEnd.getHours().toString().padStart(2, "0")}:${shiftEnd.getMinutes().toString().padStart(2, "0")}`,
       hours: 8,
       currentStaff: 1,
       maxStaff: 1,
@@ -3891,6 +4104,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         hours: data.shift.hours,
         isReturnShift: data.shift.isReturnShift,
         isSupportShift: data.shift.isSupportShift,
+        isAdhoc: data.shift.isAdhoc,
+        instanceCode: data.shift.instanceCode,
+        instanceName: data.shift.instanceName,
+        globalShiftId: data.shift.globalShiftId,
+        hasGlobalShiftRelationship: data.shift.hasGlobalShiftRelationship,
+        identitySnapshot: createHistoricalIdentitySnapshot(data.shift),
       },
       submittedAt: new Date(),
       status: "PENDING",
@@ -4012,6 +4231,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         hours: data.shift.hours,
         isReturnShift: data.shift.isReturnShift,
         isSupportShift: data.shift.isSupportShift,
+        isAdhoc: data.shift.isAdhoc,
+        instanceCode: data.shift.instanceCode,
+        instanceName: data.shift.instanceName,
+        globalShiftId: data.shift.globalShiftId,
+        hasGlobalShiftRelationship: data.shift.hasGlobalShiftRelationship,
+        identitySnapshot: createHistoricalIdentitySnapshot(data.shift),
       },
       rawAttendanceFacts: {
         rawActualInTime: rawIn,
@@ -4873,6 +5098,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
             hours: destShift.hours,
             isSupportShift: isOutbound,
             isReturnShift: !isOutbound,
+            isAdhoc: (destShift as any).isAdhoc,
+            instanceCode: (destShift as any).instanceCode,
+            instanceName: (destShift as any).instanceName,
+            globalShiftId: (destShift as any).globalShiftId,
+            hasGlobalShiftRelationship: (destShift as any).hasGlobalShiftRelationship,
+            identitySnapshot: createHistoricalIdentitySnapshot(destShift as any),
           }
         : {
             id: params.eligibility.destinationShiftId || params.eligibility.segmentId,
@@ -5159,6 +5390,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         hours: targetShift?.hours || 7,
         isReturnShift: targetShift?.isReturnShift,
         isSupportShift: targetShift?.isSupportShift,
+        isAdhoc: targetShift?.isAdhoc,
+        instanceCode: targetShift?.instanceCode,
+        instanceName: targetShift?.instanceName,
+        globalShiftId: targetShift?.globalShiftId,
+        hasGlobalShiftRelationship: targetShift?.hasGlobalShiftRelationship,
+        identitySnapshot: targetShift ? createHistoricalIdentitySnapshot(targetShift) : null,
       },
       submittedAt: today,
       status: "PENDING",
@@ -5249,6 +5486,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           storeName: targetTicket.relatedShift?.storeName || "HMK Nguyễn Trãi",
           hours: targetTicket.relatedShift?.hours || 7,
           scheduledDurationMinutes: shiftDuration,
+          instanceCode: targetTicket.relatedShift?.instanceCode,
+          instanceName: targetTicket.relatedShift?.instanceName,
+          globalShiftId: targetTicket.relatedShift?.globalShiftId,
+          hasGlobalShiftRelationship: targetTicket.relatedShift?.hasGlobalShiftRelationship,
+          identitySnapshot: targetTicket.relatedShift?.identitySnapshot ?? null,
         },
       ],
       // CRITICAL: NO RESERVATION FOR BACKDATED LEAVE

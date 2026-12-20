@@ -36,6 +36,16 @@ import { vi } from "date-fns/locale";
 import { motion, AnimatePresence } from "motion/react";
 
 import Toast, { ToastType } from "@/components/Toast";
+import { UnifiedShiftCard } from "@/components/shift-display/UnifiedShiftCard";
+import {
+  UnifiedShiftDetailSheet,
+  ShiftDetailEntryContext,
+} from "@/components/shift-display/UnifiedShiftDetailSheet";
+import {
+  matchesShiftIdentityQuery,
+  resolveShiftDisplayModel,
+  resolveShiftInstanceByIdOrSnapshot,
+} from "@/lib/shiftDisplayAdapter";
 
 type TabView = "my-schedule" | "register";
 
@@ -256,136 +266,103 @@ const SharedShiftCard: React.FC<{
 
   const isShiftFull = isOverallFull || (shift.slots ? !hasAvailableSlotForUser : false);
   const isEligible = isBranchEligible && hasMatchedSlot && !isShiftFull;
+  const remainingSlots = Math.max(0, (shift.maxStaff || 1) - (shift.currentStaff || 0));
 
   return (
-    <motion.button
-      onClick={onClick}
-      className={cn(
-        "w-full text-left p-5 mb-4 rounded-2xl relative transition-all flex flex-col focus:outline-none",
-        shift.status === "cancelled"
-          ? "opacity-50 bg-slate-50 border border-slate-200 grayscale cursor-not-allowed"
-          : !isBranchEligible || !hasMatchedSlot
-            ? "opacity-75 bg-slate-50/90 border border-slate-200/80"
-            : isShiftFull
-              ? "opacity-80 bg-slate-50 border border-slate-200"
-              : isDisabled
-                ? "opacity-90 bg-slate-50/80 border border-slate-200"
-                : "hover:shadow-lg hover:-translate-y-0.5 bg-white border border-slate-100 shadow-card",
-      )}
-    >
-      <div className="flex justify-between items-start w-full">
-        <div className="flex-1">
-          <p className="font-display text-2xl font-black text-slate-900 tracking-tight">
-            {shift.timeStr}
-          </p>
-          <div className="flex items-center gap-1.5 mt-1">
-            <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">{shift.hours}h</span>
-            <span className="text-slate-200 text-[10px]">•</span>
-            <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-widest">
-              {shift.date instanceof Date ? format(shift.date, "dd/MM") : ""}
-            </span>
-          </div>
-        </div>
-        <div className="text-right flex-1 flex flex-col items-end">
-          <div className="flex flex-col items-end gap-1.5">
+    <div className="mb-3.5">
+      <UnifiedShiftCard
+        shift={shift}
+        variant="SHIFT_REGISTRATION"
+        onInspectDetail={() => onClick()}
+        subdued={!isEligible || Boolean(isDisabled) || shift.status === "cancelled"}
+        statusSlot={
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
             {isPast && (
-              <span className="text-[8px] font-black bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded uppercase tracking-widest">
+              <span className="text-[10px] font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-md border border-slate-200">
                 Lịch đã chốt
               </span>
             )}
             {isPreview && (
-              <span className="text-[8px] font-black bg-indigo-100 text-indigo-600 px-1.5 py-0.5 rounded uppercase tracking-widest">
+              <span className="text-[10px] font-bold bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-md border border-indigo-200">
                 Chưa mở
               </span>
             )}
             {shift.isSupportShift && (
-              <span className="text-[8px] font-black bg-indigo-100 text-indigo-700 px-1.5 py-0.5 rounded uppercase tracking-widest border border-indigo-200">
-                HỖ TRỢ
+              <span className="text-[10px] font-bold bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-md border border-indigo-200">
+                Hỗ trợ
               </span>
             )}
-            {shift.status === "pending" && shift.rosterStatus === "PENDING_APPROVAL" && (
-              <span className="text-[8px] font-black bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded uppercase tracking-widest border border-amber-200 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+            {shift.status === "pending" && shift.rosterStatus === "PENDING_APPROVAL" ? (
+              <span className="text-[10px] font-bold bg-amber-50 text-amber-800 px-2 py-0.5 rounded-md border border-amber-200">
                 Đang chờ duyệt
               </span>
+            ) : (
+              renderStatus(shift.status)
             )}
             {hasPendingCancel && (
-              <span className="text-[8px] font-black bg-orange-100 text-orange-800 px-1.5 py-0.5 rounded uppercase tracking-widest border border-orange-200 flex items-center gap-1">
-                <Clock className="w-2.5 h-2.5 text-orange-600" />
+              <span className="text-[10px] font-bold bg-orange-50 text-orange-800 px-2 py-0.5 rounded-md border border-orange-200 inline-flex items-center gap-1">
+                <Clock className="w-3 h-3 text-orange-600" />
                 Đã gửi yêu cầu hủy
               </span>
             )}
-            <h3
-              className={cn(
-                "font-bold text-sm tracking-tight",
-                !isEligible ? "text-slate-400" : "text-slate-900",
-              )}
-            >
-              {shift.shiftName}
-            </h3>
           </div>
-          <div className="flex items-center gap-1 text-[11px] font-bold text-[#558BAD] mt-1 max-w-full truncate">
-            <MapPin className="w-3 h-3 shrink-0" />
-            <span className="truncate">{shift.storeName || "Home Store"}</span>
-          </div>
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between mt-6 w-full pt-4 border-t border-slate-100/50">
-        {!isBranchEligible ? (
-          <span className="text-[10px] text-amber-700 font-extrabold uppercase tracking-widest flex items-center bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200/60">
-            <Lock className="w-3 h-3 mr-1.5 shrink-0 text-amber-600" /> Ngoài chi nhánh làm việc
-          </span>
-        ) : !hasMatchedSlot ? (
-          <span className="text-[10px] text-slate-400 font-extrabold uppercase tracking-widest flex items-center bg-slate-100 px-2 py-0.5 rounded-md">
-            <Lock className="w-3 h-3 mr-1.5 opacity-60" /> Không đúng kỹ năng
-          </span>
-        ) : isShiftFull ? (
-          <span className="text-[10px] text-slate-500 font-extrabold uppercase tracking-widest flex items-center bg-slate-100 px-2.5 py-0.5 rounded-md border border-slate-200">
-            <Lock className="w-3 h-3 mr-1.5 text-slate-400" /> Ca đã đầy
-          </span>
-        ) : isDisabled ? (
-          <span className="text-[10px] font-extrabold text-slate-400 flex items-center uppercase tracking-widest">
-            {isPast ? "Chế độ xem lại" : "Sắp mở đăng ký"}
-          </span>
-        ) : (
-          <div className="flex items-center gap-2">
-            <span className="text-[10px] font-bold text-[#558BAD] bg-[#F0F6FA] px-2 py-0.5 rounded-md border border-[#558BAD]/20">
-              {matchedSlots.join(" · ")}
+        }
+        operationalMetaSlot={
+          shift.date instanceof Date ? (
+            <span className="font-medium text-slate-600 tabular-nums">
+              Ngày {format(shift.date, "dd/MM")}
             </span>
-            <span className="text-[10px] font-extrabold text-[#558BAD] flex items-center transition-colors uppercase tracking-widest">
-              Đăng ký
-              <ChevronRight className="w-3 h-3 ml-0.5" />
-            </span>
-          </div>
-        )}
-
-        <div className="flex items-center gap-2">
-          <div className="flex items-center -space-x-1.5">
-            {[...Array(Math.min(shift.currentStaff || 0, 3))].map((_, i) => (
-              <div
-                key={i}
-                className="w-5 h-5 rounded-full bg-slate-100 border-2 border-white flex items-center justify-center overflow-hidden z-10 shadow-soft"
-              >
-                <img
-                  src={`https://i.pravatar.cc/100?u=${shift.id}_${i}`}
-                  alt="Avatar"
-                />
+          ) : null
+        }
+        actionFooter={
+          <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+            {!isBranchEligible ? (
+              <span className="text-[11px] text-amber-700 font-semibold flex items-center bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200/70">
+                <Lock className="w-3.5 h-3.5 mr-1.5 shrink-0 text-amber-600" /> Ngoài chi nhánh làm việc
+              </span>
+            ) : !hasMatchedSlot ? (
+              <span className="text-[11px] text-slate-500 font-semibold flex items-center bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200/70">
+                <Lock className="w-3.5 h-3.5 mr-1.5 opacity-70" /> Không đúng kỹ năng
+              </span>
+            ) : isShiftFull ? (
+              <span className="text-[11px] text-slate-500 font-semibold flex items-center bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200">
+                <Lock className="w-3.5 h-3.5 mr-1.5 text-slate-400" /> Ca đã đầy
+              </span>
+            ) : isDisabled ? (
+              <span className="text-[11px] font-semibold text-slate-500 flex items-center">
+                {isPast ? "Chế độ xem lại" : "Sắp mở đăng ký"}
+              </span>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold text-[#375A72] bg-[#F0F6FA] px-2.5 py-1 rounded-lg border border-[#558BAD]/25">
+                  {matchedSlots.join(" · ")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onClick()}
+                  className="min-h-[34px] px-2.5 py-1 rounded-lg text-[11.5px] font-bold text-[#558BAD] hover:bg-[#F0F6FA] inline-flex items-center transition-colors"
+                >
+                  {shift.status === "pending" ? "Chi tiết đăng ký" : "Đăng ký"}
+                  <ChevronRight className="w-3.5 h-3.5 ml-0.5" />
+                </button>
               </div>
-            ))}
+            )}
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {remainingSlots > 0 ? (
+                <span className="text-[11px] font-bold text-slate-600 tabular-nums">
+                  +{remainingSlots} Trống ({shift.currentStaff || 0}/{shift.maxStaff || 1})
+                </span>
+              ) : (
+                <span className="text-[11px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 tabular-nums">
+                  Đã đủ ({shift.currentStaff || 0}/{shift.maxStaff || 1})
+                </span>
+              )}
+            </div>
           </div>
-          {shift.maxStaff > shift.currentStaff ? (
-            <span className="text-[10px] font-extrabold text-slate-400 uppercase tracking-wider">
-              +{(shift.maxStaff || 1) - (shift.currentStaff || 0)} Trống
-            </span>
-          ) : (
-            <span className="text-[10px] font-black text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded uppercase tracking-wider border border-amber-200">
-              Đã đủ
-            </span>
-          )}
-        </div>
-      </div>
-    </motion.button>
+        }
+      />
+    </div>
   );
 };
 
@@ -456,9 +433,30 @@ export default function Schedule() {
   const [showSwap, setShowSwap] = useState<Shift | null>(null);
   const [swapSearchQuery, setSwapSearchQuery] = useState<string>("");
   const [shiftDetailModal, setShiftDetailModal] = useState<Shift | null>(null);
+  const [shiftDetailContext, setShiftDetailContext] =
+    useState<ShiftDetailEntryContext>("SHIFT_REGISTRATION");
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [toast, setToast] = useState<{message: string, type: ToastType} | null>(null);
   const [calWeekOffset, setCalWeekOffset] = useState<number>(0);
+
+  const openShiftDetailSheet = (
+    targetShift: Shift,
+    ctx: ShiftDetailEntryContext
+  ) => {
+    setShiftDetailContext(ctx);
+    setSelectedSlotId(null);
+    setShiftDetailModal(targetShift);
+  };
+
+  const activeInspectedShift = useMemo(() => {
+    if (!shiftDetailModal) return null;
+    return (
+      (resolveShiftInstanceByIdOrSnapshot(
+        shiftDetailModal,
+        availableShifts
+      ) as Shift | null) || shiftDetailModal
+    );
+  }, [shiftDetailModal, availableShifts]);
 
   const startOfCurWeek = startOfWeek(new Date(), { weekStartsOn: 1 });
   const viewCalWeekStart = addDays(startOfCurWeek, calWeekOffset * 7);
@@ -492,13 +490,14 @@ export default function Schedule() {
   );
 
   const myShiftsToday = myShiftsTodayRaw.filter((s) => {
-    // Search query: shiftName, storeName, skillTag
+    // Search query: canonical Mã ca / Mã ca chuẩn / Nhóm ca / Tên ca / Chi nhánh / Kỹ năng
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
-      const matchName = s.shiftName.toLowerCase().includes(q);
-      const matchStore = s.storeName?.toLowerCase().includes(q);
-      const matchSkill = (s.assignedSkillTagId || s.requestedSkillTagId || s.skillTag)?.toLowerCase().includes(q);
-      if (!matchName && !matchStore && !matchSkill) return false;
+      const matchIdentity = matchesShiftIdentityQuery(s, searchQuery);
+      const matchSkill = (s.assignedSkillTagId || s.requestedSkillTagId || s.skillTag)
+        ?.toLowerCase()
+        .includes(q);
+      if (!matchIdentity && !matchSkill) return false;
     }
     // Status filter
     if (selectedStatuses.length > 0 && !selectedStatuses.includes(s.status)) {
@@ -531,12 +530,9 @@ export default function Schedule() {
   const nextWeekShiftsByDate = availableShifts
     .filter((s) => s.date >= targetWeekStart && s.date < targetWeekEnd)
     .filter((s) => {
-      // Search query in Registration tab
+      // Search query in Registration tab (Mã ca, Mã ca chuẩn, Nhóm ca, Tên ca, Chi nhánh)
       if (regSearchQuery) {
-        const q = regSearchQuery.toLowerCase();
-        const matchName = s.shiftName.toLowerCase().includes(q);
-        const matchStore = s.storeName?.toLowerCase().includes(q);
-        if (!matchName && !matchStore) return false;
+        if (!matchesShiftIdentityQuery(s, regSearchQuery)) return false;
       }
       // Branch filter
       if (selectedBranchFilter && s.storeName !== selectedBranchFilter) {
@@ -978,227 +974,209 @@ export default function Schedule() {
                      
                      {currentTabShifts.length > 0 ? (
                        <div className="space-y-3 px-0.5 pb-2">
-                         {currentTabShifts.map((shift) => (
-                    <div
-                      key={shift.id}
-                      id={`shift-card-${shift.id}`}
-                      className={cn(
-                        "relative flex flex-col p-4 sm:p-5 rounded-2xl border-2 transition-all group",
-                        highlightedShiftId === shift.id && "locator-highlight",
-                        myScheduleSubTab === "history" || shift.status === "cancelled" || shift.status === "rejected"
-                          ? "bg-slate-50 border-slate-200 grayscale opacity-80"
-                          : shift.isBuddyStore
-                            ? "bg-indigo-50/40 border-indigo-100 hover:border-indigo-200"
-                            : "bg-white border-slate-100 hover:border-slate-200 shadow-sm hover:shadow-md",
-                      )}
-                    >
-                      {/* Header: Roles + Status */}
-                      <div className="flex items-center justify-between mb-3">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={cn(
-                              "px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider rounded-md",
-                              shift.isSupportShift
-                                ? "bg-indigo-100 text-indigo-700 border border-indigo-200"
-                                : shift.isReturnShift
-                                ? "bg-amber-100 text-amber-800 border border-amber-200"
-                                : shift.isBuddyStore
-                                ? "bg-indigo-100 text-indigo-700"
-                                : "bg-gray-100 text-gray-700",
-                            )}
-                          >
-                            {shift.isSupportShift ? "HỖ TRỢ" : shift.isReturnShift ? "CA QUAY LẠI" : shift.shiftName}
-                          </span>
-                          <span className="text-xs font-bold text-gray-500 flex items-center gap-1.5">
-                            <span className="w-1 h-1 rounded-full bg-gray-400"></span>
-                            {shift.skillTag}
-                          </span>
-                          {shift.allowSwap && (
-                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                              Có thể đổi ca
-                            </span>
-                          )}
-                        </div>
-                        <div className="shrink-0 flex items-center gap-1.5">
-                          {shift.isBuddyStore ? (
-                            <span className="flex items-center gap-1.5 text-[10px] font-bold text-indigo-700 bg-indigo-100 px-2.5 py-1 rounded-md uppercase tracking-wider shadow-sm">
-                              <span className="w-1.5 h-1.5 rounded-full bg-indigo-500"></span>
-                              Điều Phối
-                            </span>
-                          ) : (
-                            renderStatus(shift.status)
-                          )}
-                          <ShiftAuditInfoTooltip shift={shift} />
-                        </div>
-                      </div>
+                         {currentTabShifts.map((shift) => {
+                           const isInactiveShift =
+                             myScheduleSubTab === "history" ||
+                             shift.status === "cancelled" ||
+                             shift.status === "rejected";
+                           const resolvedSkill = resolveSkillLabel(
+                             shift.assignedSkillTagId ||
+                               shift.requestedSkillTagId ||
+                               shift.skillTag
+                           );
 
-                      {/* Time and Location */}
-                      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-4 mt-1">
-                        <div>
-                          <p className="font-mono text-2xl sm:text-3xl font-extrabold text-gray-900 tracking-tight leading-none mb-2">
-                            {shift.timeStr.split(" - ")[0]}
-                            <span className="text-gray-400 font-medium mx-1">
-                              -
-                            </span>
-                            {shift.timeStr.split(" - ")[1]}
-                          </p>
-                          <div
-                            className={cn(
-                              "flex items-center text-xs font-bold",
-                              shift.isBuddyStore
-                                ? "text-indigo-600"
-                                : "text-gray-500",
-                            )}
-                          >
-                            <MapPin
-                              className={cn(
-                                "w-3.5 h-3.5 mr-1.5 shrink-0",
-                                shift.isBuddyStore
-                                  ? "text-indigo-500"
-                                  : "text-gray-400",
-                              )}
-                            />
-                            <span className="truncate">{shift.storeName}</span>
-                          </div>
-                        </div>
-                      </div>
+                           return (
+                             <div
+                               key={shift.id}
+                               id={`shift-card-${shift.id}`}
+                               className={cn(
+                                 "rounded-2xl",
+                                 highlightedShiftId === shift.id && "locator-highlight"
+                               )}
+                             >
+                               <UnifiedShiftCard
+                                 shift={shift}
+                                 variant="PERSONAL_SCHEDULE"
+                                 onInspectDetail={(s) =>
+                                   openShiftDetailSheet(s, "PERSONAL_SCHEDULE")
+                                 }
+                                 subdued={isInactiveShift}
+                                 highlightedBorderClass={
+                                   !isInactiveShift && shift.isBuddyStore
+                                     ? "border-indigo-200 bg-indigo-50/25 hover:border-indigo-300"
+                                     : undefined
+                                 }
+                                 statusSlot={
+                                   <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                     {shift.isSupportShift && (
+                                       <span className="px-2 py-0.5 text-[10px] font-bold rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                         Hỗ trợ
+                                       </span>
+                                     )}
+                                     {shift.isReturnShift && (
+                                       <span className="px-2 py-0.5 text-[10px] font-bold rounded-md bg-amber-50 text-amber-800 border border-amber-200">
+                                         Ca quay lại
+                                       </span>
+                                     )}
+                                     {shift.allowSwap && !isInactiveShift && (
+                                       <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
+                                         Có thể đổi ca
+                                       </span>
+                                     )}
+                                     {shift.isBuddyStore ? (
+                                       <span className="flex items-center gap-1.5 text-[10px] font-bold text-indigo-700 bg-indigo-100 px-2.5 py-1 rounded-md uppercase tracking-wider">
+                                         Điều phối
+                                       </span>
+                                     ) : (
+                                       renderStatus(shift.status)
+                                     )}
+                                   </div>
+                                 }
+                                 auditSlot={<ShiftAuditInfoTooltip shift={shift} />}
+                                 operationalMetaSlot={
+                                   <span className="font-medium text-slate-700">
+                                     Vị trí: {resolvedSkill}
+                                   </span>
+                                 }
+                                 noticeSlot={
+                                   isInactiveShift ? (
+                                     shift.cancelReason || shift.adhocReason ? (
+                                       <div className="rounded-xl bg-slate-100/80 border border-slate-200/80 px-3 py-2 text-xs text-slate-600">
+                                         <span className="font-semibold text-slate-700">
+                                           {shift.status === "rejected"
+                                             ? "Lý do từ chối: "
+                                             : "Lý do huỷ: "}
+                                         </span>
+                                         <span>{shift.cancelReason || shift.adhocReason}</span>
+                                       </div>
+                                     ) : null
+                                   ) : shift.isPendingSwap ? (
+                                     <div className="flex items-center gap-2 text-[11px] text-amber-800 font-bold bg-amber-50 border border-amber-200/80 px-3 py-2 rounded-xl">
+                                       <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                                       <span>Khóa do yêu cầu đổi ca đang xử lý</span>
+                                     </div>
+                                   ) : null
+                                 }
+                                 actionFooter={
+                                   isInactiveShift ? undefined : (
+                                     <div className="space-y-3">
+                                       <div className="flex gap-2.5 justify-end w-full">
+                                         <button
+                                           type="button"
+                                           onClick={() => setShowRoster(shift)}
+                                           className={cn(
+                                             "min-h-[40px] flex-1 sm:flex-none px-4 py-2 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 transition-colors border",
+                                             shift.isBuddyStore
+                                               ? "bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+                                               : "bg-slate-50 border-slate-200/80 hover:bg-slate-100 text-slate-700"
+                                           )}
+                                         >
+                                           <Users className="w-4 h-4 shrink-0" />
+                                           <span>Đội hình</span>
+                                         </button>
 
-                      {((myScheduleSubTab !== "history" && shift.status !== "cancelled" && shift.status !== "rejected") || shift.cancelReason || shift.adhocReason) && (
-                        <div
-                          className={cn(
-                            "w-full h-px border-t-2 border-dashed mb-3",
-                            shift.isBuddyStore
-                              ? "border-indigo-200"
-                              : "border-gray-100",
-                          )}
-                        ></div>
-                      )}
+                                         {(() => {
+                                           const today = new Date();
+                                           const curDay = today.getDay();
+                                           const currentWeekEnd = new Date(today);
+                                           currentWeekEnd.setDate(
+                                             today.getDate() + ((7 - curDay) % 7)
+                                           );
+                                           currentWeekEnd.setHours(23, 59, 59, 999);
 
-                      {myScheduleSubTab === "history" || shift.status === "cancelled" || shift.status === "rejected" ? (
-                         (shift.cancelReason || shift.adhocReason) ? (
-                           <div className="pt-1">
-                             <p className="text-xs text-slate-500 font-medium">
-                               {shift.status === "rejected" ? "Lý do từ chối: " : "Lý do huỷ: "} 
-                               <span className="text-slate-700">{shift.cancelReason || shift.adhocReason}</span>
-                             </p>
-                           </div>
-                         ) : null
-                      ) : (
-                        <>
-                          <div className="flex gap-2.5 shrink-0 justify-end w-full">
-                            <button
-                              onClick={() => setShowRoster(shift)}
-                              className={cn(
-                                "flex-1 sm:flex-none px-4 py-2 sm:py-2 text-xs font-bold rounded-xl flex items-center justify-center transition-colors border",
-                                shift.isBuddyStore
-                                  ? "bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-50"
-                                  : "bg-gray-50 border-transparent hover:bg-gray-100 text-gray-700",
-                              )}
-                            >
-                              <Users className="w-4 h-4 flex-shrink-0 sm:mr-1.5" />
-                              <span className="">Đội hình</span>
-                            </button>
-                            {(() => {
-                              const today = new Date();
-                              const curDay = today.getDay(); // 0 is Sun, 5 is Fri
-                              
-                              // Simplified week difference:
-                              // If shift date is <= this Sunday, diffWeeks <= 0
-                              const currentWeekEnd = new Date(today);
-                              currentWeekEnd.setDate(today.getDate() + (7 - curDay) % 7);
-                              currentWeekEnd.setHours(23, 59, 59, 999);
-                              
-                              const shiftEnd = new Date(shift.date);
-                              const isCurrentOrPastWeek = shiftEnd <= currentWeekEnd;
-                              
-                              // If shift is next week, is current day >= Friday?
-                              let isTimeFenced = false;
-                              if (isCurrentOrPastWeek) {
-                                  isTimeFenced = true;
-                              } else {
-                                  // If shift is next week:
-                                  const isNextWeek = shiftEnd.getTime() <= currentWeekEnd.getTime() + 7 * 24 * 3600 * 1000;
-                                  if (isNextWeek && (curDay === 5 || curDay === 6 || curDay === 0)) {
-                                      isTimeFenced = true;
-                                  }
-                              }
+                                           const shiftEnd = new Date(shift.date);
+                                           const isCurrentOrPastWeek = shiftEnd <= currentWeekEnd;
 
-                              // If shift has allowSwap flag enabled, bypass time fence for testing/authorized swap
-                              const effectiveTimeFenced = shift.allowSwap ? false : isTimeFenced;
-                              const disableSwap = shift.isPendingSwap || shift.status === "cancelled" || effectiveTimeFenced;
+                                           let isTimeFenced = false;
+                                           if (isCurrentOrPastWeek) {
+                                             isTimeFenced = true;
+                                           } else {
+                                             const isNextWeek =
+                                               shiftEnd.getTime() <=
+                                               currentWeekEnd.getTime() + 7 * 24 * 3600 * 1000;
+                                             if (
+                                               isNextWeek &&
+                                               (curDay === 5 || curDay === 6 || curDay === 0)
+                                             ) {
+                                               isTimeFenced = true;
+                                             }
+                                           }
 
-                              return (
-                                <button
-                                  onClick={() => {
-                                    if (effectiveTimeFenced) {
-                                      setToast({
-                                        message: "Đã qua thời hạn Đổi/Hủy ca. Bạn chỉ có thể thao tác từ Thứ 2 đến Thứ 5 của tuần trước khi ca diễn ra.",
-                                        type: 'warning'
-                                      });
-                                    } else {
-                                      setShowSwap(shift);
-                                    }
-                                  }}
-                                  disabled={disableSwap}
-                                  className={cn(
-                                    "flex-1 sm:flex-none px-4 py-2 sm:py-2 text-xs font-bold rounded-xl transition-all flex items-center justify-center border",
-                                    disableSwap
-                                      ? "bg-gray-50/50 border-transparent text-gray-400 cursor-not-allowed"
-                                      : shift.isBuddyStore
-                                        ? "bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-50"
-                                        : "bg-[#F0F6FA] border-[#558BAD]/30 hover:bg-[#558BAD]/10 text-[#558BAD] font-extrabold shadow-sm active:scale-95",
-                                  )}
-                                >
-                                  <span className="">Đổi ca</span>
-                                </button>
-                              );
-                            })()}
-                          </div>
+                                           const effectiveTimeFenced = shift.allowSwap
+                                             ? false
+                                             : isTimeFenced;
+                                           const disableSwap =
+                                             shift.isPendingSwap ||
+                                             shift.status === "cancelled" ||
+                                             effectiveTimeFenced;
 
-                          {shift.isPendingSwap && (
-                            <div className="flex items-center gap-2 mt-4 text-[11px] text-amber-700 font-bold bg-amber-50 border border-amber-100 p-3 rounded-xl uppercase tracking-wide">
-                              <RefreshCw className="w-3.5 h-3.5 animate-spin-slow" />
-                              Khóa do yêu cầu đổi ca
-                            </div>
-                          )}
+                                           return (
+                                             <button
+                                               type="button"
+                                               onClick={() => {
+                                                 if (effectiveTimeFenced) {
+                                                   setToast({
+                                                     message:
+                                                       "Đã qua thời hạn Đổi/Hủy ca. Bạn chỉ có thể thao tác từ Thứ 2 đến Thứ 5 của tuần trước khi ca diễn ra.",
+                                                     type: "warning",
+                                                   });
+                                                 } else {
+                                                   setShowSwap(shift);
+                                                 }
+                                               }}
+                                               disabled={disableSwap}
+                                               className={cn(
+                                                 "min-h-[40px] flex-1 sm:flex-none px-4 py-2 text-xs font-bold rounded-xl transition-all flex items-center justify-center border",
+                                                 disableSwap
+                                                   ? "bg-slate-50 border-slate-200/60 text-slate-400 cursor-not-allowed"
+                                                   : shift.isBuddyStore
+                                                   ? "bg-white border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+                                                   : "bg-[#F0F6FA] border-[#558BAD]/30 hover:bg-[#558BAD]/10 text-[#558BAD] font-extrabold active:scale-95"
+                                               )}
+                                             >
+                                               <span>Đổi ca</span>
+                                             </button>
+                                           );
+                                         })()}
+                                       </div>
 
-                          {shift.requireHandshake && (
-                            <div className="mt-4 pt-4 border-t border-slate-200">
-                              <div className="bg-[#F0F6FA] border border-[#558BAD]/30 shadow-soft rounded-xl p-4 flex flex-col relative overflow-hidden transition-colors">
-                                <div className="flex items-start gap-3 relative z-10 mb-3.5">
-                                  <div className="w-8 h-8 rounded-xl bg-[#558BAD]/10 flex items-center justify-center shrink-0 border border-[#558BAD]/20 shadow-soft">
-                                    <AlertTriangle className="w-4 h-4 text-[#558BAD]" />
-                                  </div>
-                                  <div>
-                                    <h4 className="text-[11px] font-extrabold text-[#375A72] uppercase tracking-widest leading-tight mb-1">
-                                      Lệnh Điều Phát Sinh
-                                    </h4>
-                                    <p className="text-xs text-slate-600 font-medium leading-relaxed pr-2">
-                                      Bạn cần xác nhận để mở khóa Check-in tại Cửa
-                                      hàng{" "}
-                                      <span className="font-bold text-slate-900">
-                                        {shift.storeName}
-                                      </span>
-                                      .
-                                    </p>
-                                  </div>
-                                </div>
+                                       {shift.requireHandshake && (
+                                         <div className="bg-[#F0F6FA] border border-[#558BAD]/30 rounded-xl p-3.5 flex flex-col gap-3">
+                                           <div className="flex items-start gap-2.5">
+                                             <div className="w-8 h-8 rounded-xl bg-[#558BAD]/10 flex items-center justify-center shrink-0 border border-[#558BAD]/20">
+                                               <AlertTriangle className="w-4 h-4 text-[#558BAD]" />
+                                             </div>
+                                             <div>
+                                               <h4 className="text-[11px] font-extrabold text-[#375A72] uppercase tracking-wider leading-tight mb-0.5">
+                                                 Lệnh Điều Phát Sinh
+                                               </h4>
+                                               <p className="text-xs text-slate-600 font-medium leading-relaxed">
+                                                 Bạn cần xác nhận để mở khóa Check-in tại Cửa hàng{" "}
+                                                 <span className="font-bold text-slate-900">
+                                                   {shift.storeName}
+                                                 </span>
+                                                 .
+                                               </p>
+                                             </div>
+                                           </div>
 
-                                <button
-                                  onClick={() => acknowledgeDispatch(shift.id)}
-                                  className="relative z-10 w-full bg-[#558BAD] hover:bg-[#446E8A] text-white font-bold py-2.5 rounded-xl text-[11px] uppercase tracking-wider transition-all shadow-md shadow-[#558BAD]/20 active:scale-[0.98] flex items-center justify-center gap-2"
-                                >
-                                  <CheckCircle2 className="w-4 h-4" /> Xác nhận
-                                  Handshake
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                                           <button
+                                             type="button"
+                                             onClick={() => acknowledgeDispatch(shift.id)}
+                                             className="w-full min-h-[42px] bg-[#558BAD] hover:bg-[#446E8A] text-white font-bold py-2.5 rounded-xl text-[11px] uppercase tracking-wider transition-all shadow-sm active:scale-[0.98] flex items-center justify-center gap-2"
+                                           >
+                                             <CheckCircle2 className="w-4 h-4" /> Xác nhận Handshake
+                                           </button>
+                                         </div>
+                                       )}
+                                     </div>
+                                   )
+                                 }
+                               />
+                             </div>
+                           );
+                         })}
+                       </div>
               ) : (
                 <div className="bg-surface border border-dashed border-gray-300 rounded-lg p-8 flex flex-col items-center justify-center text-center">
                   <div className="w-12 h-12 bg-gray-50 rounded-full flex items-center justify-center mb-2">
@@ -1695,11 +1673,7 @@ export default function Schedule() {
                           isPreview={false}
                           hasPendingCancel={hasPendingCancel}
                           onClick={() => {
-                            if (hasLeaveConflict(shift.date)) {
-                              setToast({ message: "Trùng lịch nghỉ phép.", type: "error" });
-                              return;
-                            }
-                            setShiftDetailModal(shift);
+                            openShiftDetailSheet(shift, "SHIFT_REGISTRATION");
                             const firstAvailableSlot = shift.slots?.find(
                               (s) => userActiveSkills.includes(s.skillTag) && s.current < s.max
                             );
@@ -1881,11 +1855,10 @@ export default function Schedule() {
                                   isPreview={weekOffset >= 2}
                                   hasPendingCancel={hasPendingCancel}
                                   onClick={() => {
-                                    if (hasLeaveConflict(shift.date)) {
-                                      setToast({ message: "Trùng lịch nghỉ phép.", type: "error" });
-                                      return;
-                                    }
-                                    setShiftDetailModal(shift);
+                                    openShiftDetailSheet(
+                                      shift,
+                                      "SHIFT_REGISTRATION"
+                                    );
                                     const firstAvailableSlot =
                                       shift.slots?.find(
                                         (s) =>
@@ -2262,411 +2235,503 @@ export default function Schedule() {
         )}
       </AnimatePresence>
 
-      {/* ======================= MODAL: SHIFT DETAIL (REGISTER VIEW) ======================= */}
-      <AnimatePresence>
-        {shiftDetailModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-y-0 left-0 right-0 max-w-md mx-auto bg-black/60 z-[100] flex justify-center items-end overflow-hidden"
-            onClick={() => setShiftDetailModal(null)}
-          >
-            <motion.div
-              initial={{ y: "100%" }}
-              animate={{ y: 0 }}
-              exit={{ y: "100%" }}
-              transition={{ type: "spring", damping: 25, stiffness: 200 }}
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white w-full rounded-t-2xl px-5 pt-5 pb-8 flex flex-col max-h-[90vh] shadow-[0_-8px_30px_rgb(0,0,0,0.12)]"
-            >
-              <div className="w-12 h-1.5 bg-gray-200 rounded-full mx-auto mb-6 shrink-0"></div>
-
-              <div className="text-center mb-6">
-                <h3 className="text-2xl font-bold text-gray-900 mb-1">
-                  {shiftDetailModal.shiftName}
-                </h3>
-                <span className="text-sm font-medium text-gray-500 bg-gray-50 px-3 py-1 rounded-full">
-                  {shiftDetailModal.date instanceof Date ? format(shiftDetailModal.date, "EEEE, dd/MM/yyyy", {
-                    locale: vi,
-                  }) : "N/A"}
+      {/* ======================= UNIFIED SHARED SHIFT DETAIL SHEET (PERSONAL SCHEDULE + SHIFT REGISTRATION) ======================= */}
+      <UnifiedShiftDetailSheet
+        shift={activeInspectedShift}
+        context={shiftDetailContext}
+        onClose={() => setShiftDetailModal(null)}
+        zIndexClass="z-[180]"
+        statusBadgeSlot={
+          activeInspectedShift ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeInspectedShift.isSupportShift && (
+                <span className="text-[10px] font-bold bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-md border border-indigo-200">
+                  Hỗ trợ
                 </span>
+              )}
+              {activeInspectedShift.isReturnShift && (
+                <span className="text-[10px] font-bold bg-amber-50 text-amber-800 px-2 py-0.5 rounded-md border border-amber-200">
+                  Ca quay lại
+                </span>
+              )}
+              {activeInspectedShift.isBuddyStore ? (
+                <span className="text-[10px] font-bold text-indigo-700 bg-indigo-100 px-2.5 py-1 rounded-md uppercase tracking-wider">
+                  Điều phối
+                </span>
+              ) : (
+                renderStatus(activeInspectedShift.status)
+              )}
+            </div>
+          ) : null
+        }
+        contextSectionSlot={
+          activeInspectedShift ? (
+            shiftDetailContext === "PERSONAL_SCHEDULE" ? (
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 space-y-2.5 text-[13px]">
+                <h4 className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+                  THÔNG TIN PHÂN CÔNG & TRẠNG THÁI
+                </h4>
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-[12px] font-medium text-slate-500">
+                    Trạng thái hiệu lực
+                  </span>
+                  <span
+                    className={cn(
+                      "font-semibold text-right",
+                      activeInspectedShift.status === "cancelled" ||
+                        activeInspectedShift.status === "rejected"
+                        ? "text-slate-500"
+                        : "text-emerald-700"
+                    )}
+                  >
+                    {activeInspectedShift.status === "cancelled" ||
+                    activeInspectedShift.status === "rejected"
+                      ? "Không còn hiệu lực"
+                      : "Đang hiệu lực"}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-[12px] font-medium text-slate-500">
+                    Vị trí / Kỹ năng
+                  </span>
+                  <span className="font-semibold text-slate-800 text-right">
+                    {resolveSkillLabel(
+                      activeInspectedShift.assignedSkillTagId ||
+                        activeInspectedShift.requestedSkillTagId ||
+                        activeInspectedShift.skillTag
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-[12px] font-medium text-slate-500">
+                    Nguồn tạo / phân công
+                  </span>
+                  <span className="font-medium text-slate-700 text-right">
+                    {activeInspectedShift.createdBy ||
+                      (activeInspectedShift.status === "open" ||
+                      activeInspectedShift.isBuddyStore
+                        ? "Hệ thống (Auto-schedule)"
+                        : "Phan Hải Đăng (CHT)")}
+                  </span>
+                </div>
+                {(activeInspectedShift.cancelReason ||
+                  activeInspectedShift.adhocReason) && (
+                  <div className="pt-2 border-t border-slate-100">
+                    <span className="block text-[12px] font-medium text-slate-500 mb-0.5">
+                      {activeInspectedShift.status === "rejected"
+                        ? "Lý do từ chối"
+                        : activeInspectedShift.status === "cancelled"
+                        ? "Lý do hủy ca"
+                        : "Ghi chú ca làm việc"}
+                    </span>
+                    <p className="text-[12.5px] font-medium text-slate-700">
+                      {activeInspectedShift.cancelReason ||
+                        activeInspectedShift.adhocReason}
+                    </p>
+                  </div>
+                )}
               </div>
-
-              <div className="flex-1 overflow-y-auto w-full pb-6 space-y-8">
+            ) : (
+              <div className="space-y-4">
                 {(() => {
                   const isModalBranchEligible =
-                    shiftDetailModal.isSupportShift ||
+                    activeInspectedShift.isSupportShift ||
                     (user?.workingBranches
                       ? user.workingBranches.some(
                           (b: any) =>
                             b.status === "ACTIVE" &&
-                            (b.branchName === shiftDetailModal.storeName || b.branchId === shiftDetailModal.branchId)
+                            (b.branchName === activeInspectedShift.storeName ||
+                              b.branchId === activeInspectedShift.branchId)
                         )
-                      : user?.authorizedBranches?.includes(shiftDetailModal.storeName) ?? true);
+                      : user?.authorizedBranches?.includes(
+                          activeInspectedShift.storeName
+                        ) ?? true);
 
                   if (!isModalBranchEligible) {
                     return (
                       <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-center gap-2 text-amber-800 text-xs font-semibold">
                         <Lock className="w-4 h-4 text-amber-600 shrink-0" />
-                        <span>Ca này thuộc chi nhánh ngoài danh sách làm việc của bạn.</span>
+                        <span>
+                          Ca này thuộc chi nhánh ngoài danh sách làm việc của bạn.
+                        </span>
                       </div>
                     );
                   }
                   return null;
                 })()}
 
-                <div className="space-y-4 px-1">
-                  <div className="flex justify-between items-center">
-                    <span className="text-gray-500 font-medium">Khung giờ</span>
-                    <span className="font-bold text-gray-900">
-                      {shiftDetailModal.timeStr}{" "}
-                      <span className="text-gray-400 font-medium tracking-normal ml-1">
-                        ({shiftDetailModal.hours}h)
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 space-y-3">
+                  <div className="flex items-center justify-between text-[13px]">
+                    <span className="text-slate-500 font-medium">
+                      Số lượng đăng ký
+                    </span>
+                    <span className="font-bold text-slate-900 tabular-nums">
+                      {activeInspectedShift.currentStaff}{" "}
+                      <span className="text-slate-400 font-medium">
+                        / {activeInspectedShift.maxStaff}
                       </span>
                     </span>
                   </div>
-                  <div className="flex justify-between items-center">
-                    <span className="text-gray-500 font-medium">Địa điểm</span>
-                    <span className="font-bold text-gray-900">
-                      {shiftDetailModal.storeName || "Chi nhánh mặc định"}
-                    </span>
-                  </div>
-                  <div className="flex justify-between items-center">
-                    <span className="text-gray-500 font-medium">
-                      Số lượng ĐK
-                    </span>
-                    <span className="font-bold text-gray-900">
-                      {shiftDetailModal.currentStaff}{" "}
-                      <span className="text-gray-400 font-medium">
-                        / {shiftDetailModal.maxStaff}
-                      </span>
-                    </span>
-                  </div>
-                </div>
 
-                <div>
-                  <h4 className="text-sm font-bold text-gray-900 mb-3 px-1 uppercase tracking-wide">
-                    Chi tiết định biên
-                  </h4>
-                  <div className="space-y-3">
-                    {shiftDetailModal.slots ? (
-                      shiftDetailModal.slots.map((slot) => {
-                        const isMatched = user?.skills.includes(slot.skillTag);
-                        const isSlotFull = slot.current >= slot.max;
-                        const isSelectable = isMatched && !isSlotFull;
-                        const isSelected = selectedSlotId === slot.id;
+                  <div className="border-t border-slate-100 pt-3">
+                    <h4 className="text-[11px] font-bold text-slate-500 mb-2.5 uppercase tracking-wider">
+                      CHI TIẾT ĐỊNH BIÊN
+                    </h4>
+                    <div className="space-y-2.5">
+                      {activeInspectedShift.slots ? (
+                        activeInspectedShift.slots.map((slot) => {
+                          const isMatched = user?.skills.includes(slot.skillTag);
+                          const isSlotFull = slot.current >= slot.max;
+                          const isSelectable = isMatched && !isSlotFull;
+                          const isSelected = selectedSlotId === slot.id;
 
-                        return (
-                          <div
-                            key={slot.id}
-                            onClick={() => {
-                              if (isSelectable) setSelectedSlotId(slot.id);
-                            }}
-                            className={cn(
-                              "p-4 rounded-xl border-2 flex justify-between items-center transition-all cursor-pointer relative",
-                              !isMatched
-                                ? "border-gray-100 bg-gray-50/50 opacity-60 cursor-not-allowed"
-                                : isSlotFull
-                                  ? "border-gray-100 bg-gray-50 opacity-80 cursor-not-allowed"
+                          return (
+                            <div
+                              key={slot.id}
+                              onClick={() => {
+                                if (isSelectable) setSelectedSlotId(slot.id);
+                              }}
+                              className={cn(
+                                "p-3.5 rounded-xl border-2 flex justify-between items-center transition-all cursor-pointer relative",
+                                !isMatched
+                                  ? "border-slate-100 bg-slate-50/50 opacity-60 cursor-not-allowed"
+                                  : isSlotFull
+                                  ? "border-slate-100 bg-slate-50 opacity-80 cursor-not-allowed"
                                   : isSelected
-                                    ? "border-primary bg-primary/5"
-                                    : "border-gray-200 bg-white hover:border-gray-300 shadow-sm",
-                            )}
-                          >
-                            <div className="flex-1">
-                              <div className="flex items-center gap-3 mb-1">
-                                <div
-                                  className={cn(
-                                    "w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors",
-                                    isSelected
-                                      ? "border-primary bg-primary text-white"
-                                      : "border-gray-300 bg-white",
-                                  )}
-                                >
-                                  {isSelected && (
-                                    <div className="w-2 h-2 rounded-full bg-white"></div>
-                                  )}
+                                  ? "border-primary bg-primary/5"
+                                  : "border-slate-200 bg-white hover:border-slate-300"
+                              )}
+                            >
+                              <div className="flex-1 min-w-0 pr-2">
+                                <div className="flex items-center gap-2.5 mb-1">
+                                  <div
+                                    className={cn(
+                                      "w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors",
+                                      isSelected
+                                        ? "border-primary bg-primary text-white"
+                                        : "border-slate-300 bg-white"
+                                    )}
+                                  >
+                                    {isSelected && (
+                                      <div className="w-2 h-2 rounded-full bg-white" />
+                                    )}
+                                  </div>
+                                  <h5
+                                    className={cn(
+                                      "font-bold text-sm",
+                                      !isMatched
+                                        ? "text-slate-400"
+                                        : "text-slate-900"
+                                    )}
+                                  >
+                                    {slot.title}
+                                  </h5>
                                 </div>
-                                <h5
+                                <div className="flex flex-wrap items-center gap-2 pl-7">
+                                  {!isMatched && (
+                                    <span className="text-slate-500 text-[11px] font-medium flex items-center bg-slate-100 px-2 py-0.5 rounded-md">
+                                      <Lock className="w-3 h-3 mr-1" /> Thiếu Tag
+                                    </span>
+                                  )}
+                                  {isMatched && (
+                                    <span className="text-primary text-[11px] font-bold flex items-center bg-primary/10 px-2 py-0.5 rounded-md">
+                                      <CheckCircle2 className="w-3 h-3 mr-1" /> Phù hợp
+                                    </span>
+                                  )}
+                                  <span className="text-xs text-slate-500 font-medium">
+                                    Tag yêu cầu:{" "}
+                                    <span className="font-bold text-slate-700">
+                                      {slot.skillTag}
+                                    </span>
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="text-right shrink-0 tabular-nums">
+                                <span
                                   className={cn(
-                                    "font-bold text-base",
-                                    !isMatched
-                                      ? "text-gray-400"
-                                      : "text-gray-900",
+                                    "font-bold text-sm",
+                                    isSlotFull ? "text-orange-500" : "text-primary"
                                   )}
                                 >
-                                  {slot.title}
-                                </h5>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-2 pl-8 mt-1">
-                                {!isMatched && (
-                                  <span className="text-gray-500 text-[11px] font-medium flex items-center bg-gray-100 px-2 py-0.5 rounded-full">
-                                    <Lock className="w-3 h-3 mr-1" /> Thiếu Tag
-                                  </span>
-                                )}
-                                {isMatched && (
-                                  <span className="text-primary text-[11px] font-bold flex items-center bg-primary/10 px-2 py-0.5 rounded-full">
-                                    <CheckCircle2 className="w-3 h-3 mr-1" />{" "}
-                                    Phù hợp
-                                  </span>
-                                )}
-                                <span className="text-xs text-gray-500 font-medium">
-                                  Tag yêu cầu:{" "}
-                                  <span className="font-bold text-gray-700">
-                                    {slot.skillTag}
+                                  {slot.current}{" "}
+                                  <span className="text-xs font-medium text-slate-400">
+                                    / {slot.max}
                                   </span>
                                 </span>
                               </div>
                             </div>
-                            <div className="text-right shrink-0">
-                              <span
-                                className={cn(
-                                  "font-bold text-base",
-                                  isSlotFull
-                                    ? "text-orange-500"
-                                    : "text-primary",
-                                )}
-                              >
-                                {slot.current}{" "}
-                                <span className="text-sm font-medium text-gray-400">
-                                  / {slot.max}
-                                </span>
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })
-                    ) : (
-                      <div className="bg-gray-50 p-4 rounded-xl text-center">
-                        <p className="text-sm font-medium text-gray-500">
-                          Ca làm chưa được phân tách kỹ năng chi tiết.
-                        </p>
-                      </div>
-                    )}
+                          );
+                        })
+                      ) : (
+                        <div className="bg-slate-50 p-3.5 rounded-xl text-center">
+                          <p className="text-xs font-medium text-slate-500">
+                            Ca làm chưa được phân tách kỹ năng chi tiết.
+                          </p>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
-
-                {(() => {
-                  const regId = shiftDetailModal.registrationId;
-                  const activeCancelRequest = shiftDetailModal.status === "pending"
-                    ? (regId ? getShiftRegistrationCancelRequest(regId) : null) || shiftRegistrationCancelRequests.find(cr => cr.shiftId === shiftDetailModal.id && cr.status === "PENDING")
+            )
+          ) : null
+        }
+        footerSlot={
+          activeInspectedShift && shiftDetailContext === "SHIFT_REGISTRATION"
+            ? (() => {
+                const regId = activeInspectedShift.registrationId;
+                const activeCancelRequest =
+                  activeInspectedShift.status === "pending"
+                    ? (regId ? getShiftRegistrationCancelRequest(regId) : null) ||
+                      shiftRegistrationCancelRequests.find(
+                        (cr) =>
+                          cr.shiftId === activeInspectedShift.id &&
+                          cr.status === "PENDING"
+                      )
                     : null;
 
-                  // Khi đã có yêu cầu hủy đang chờ duyệt: hiển thị banner full-width bên trên, 2 nút Đóng và Thu hồi yêu cầu nằm ngang hàng cân đối bên dưới
-                  if (activeCancelRequest) {
-                    return (
-                      <div className="pt-4 mt-2 border-t border-gray-100 flex flex-col gap-3 pb-safe bg-white w-full sticky bottom-0 z-10">
-                        <div className="w-full p-3.5 bg-amber-50/95 border border-amber-200 rounded-xl space-y-1 shadow-xs">
-                          <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800 uppercase tracking-wide">
-                            <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                            Đã gửi yêu cầu hủy
-                          </div>
-                          <p className="text-[11px] text-amber-700 leading-relaxed font-medium">
-                            Yêu cầu đang chờ Quản lý xử lý. Đăng ký ca của bạn vẫn được giữ cho đến khi yêu cầu được duyệt.
-                          </p>
-                        </div>
-
-                        <div className="flex gap-3 w-full">
-                          <button
-                            type="button"
-                            onClick={() => setShiftDetailModal(null)}
-                            className="flex-1 py-3.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold rounded-xl transition-all shadow-sm text-xs uppercase tracking-wider active:scale-[0.98]"
-                          >
-                            Đóng
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setWithdrawTargetRequest(activeCancelRequest);
-                              setShowWithdrawConfirmModal(true);
-                            }}
-                            className="flex-1 py-3.5 bg-white hover:bg-amber-50 text-amber-700 font-bold rounded-xl transition-all border-2 border-amber-500 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98]"
-                          >
-                            <Undo2 className="w-4 h-4 text-amber-600" />
-                            Thu hồi yêu cầu
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  }
-
+                if (activeCancelRequest) {
                   return (
-                    <div className="pt-4 mt-2 border-t border-gray-100 flex gap-3 pb-safe bg-white w-full sticky bottom-0 z-10">
-                      <button
-                        type="button"
-                        onClick={() => setShiftDetailModal(null)}
-                        className="flex-[1] py-3.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold rounded-xl transition-all shadow-sm text-xs uppercase tracking-wider active:scale-[0.98]"
-                      >
-                        Đóng
-                      </button>
+                    <div className="flex flex-col gap-3 w-full">
+                      <div className="w-full p-3 bg-amber-50/95 border border-amber-200 rounded-xl space-y-1">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800 uppercase tracking-wide">
+                          <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          Đã gửi yêu cầu hủy
+                        </div>
+                        <p className="text-[11px] text-amber-700 leading-relaxed font-medium">
+                          Yêu cầu đang chờ Quản lý xử lý. Đăng ký ca của bạn vẫn được giữ cho đến khi yêu cầu được duyệt.
+                        </p>
+                      </div>
 
-                      {(() => {
-                        if (weekOffset <= 0 || weekOffset >= 2) {
-                          return null;
-                        }
+                      <div className="flex gap-3 w-full">
+                        <button
+                          type="button"
+                          onClick={() => setShiftDetailModal(null)}
+                          className="flex-1 min-h-[46px] bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition-all text-xs uppercase tracking-wider active:scale-[0.98]"
+                        >
+                          Đóng
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWithdrawTargetRequest(activeCancelRequest);
+                            setShowWithdrawConfirmModal(true);
+                          }}
+                          className="flex-1 min-h-[46px] bg-white hover:bg-amber-50 text-amber-700 font-bold rounded-xl transition-all border-2 border-amber-500 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 active:scale-[0.98]"
+                        >
+                          <Undo2 className="w-4 h-4 text-amber-600" />
+                          Thu hồi yêu cầu
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
 
-                        // 1. Branch Eligibility Check
-                        const isModalBranchEligible =
-                          shiftDetailModal.isSupportShift ||
-                          (user?.workingBranches
-                            ? user.workingBranches.some(
-                                (b: any) =>
-                                  b.status === "ACTIVE" &&
-                                  (b.branchName === shiftDetailModal.storeName || b.branchId === shiftDetailModal.branchId)
-                              )
-                            : user?.authorizedBranches?.includes(shiftDetailModal.storeName) ?? true);
+                return (
+                  <div className="flex gap-3 w-full">
+                    <button
+                      type="button"
+                      onClick={() => setShiftDetailModal(null)}
+                      className="flex-[1] min-h-[46px] bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition-all text-xs uppercase tracking-wider active:scale-[0.98]"
+                    >
+                      Đóng
+                    </button>
 
-                        if (!isModalBranchEligible) {
-                          return (
-                            <button
-                              disabled
-                              className="flex-[2] py-3.5 bg-amber-50 border border-amber-200 text-amber-700 font-bold rounded-xl cursor-not-allowed flex items-center justify-center gap-1.5 text-xs uppercase tracking-wider"
-                            >
-                              <Lock className="w-4 h-4 text-amber-600" />
-                              Ngoài chi nhánh làm việc
-                            </button>
-                          );
-                        }
+                    {(() => {
+                      if (!isShiftCancelQaFocusMode && (weekOffset <= 0 || weekOffset >= 2)) {
+                        return null;
+                      }
 
-                        // 2. Pending Registration Decision Tree (CR-Shift-Cancel-Pending-Approval)
-                        if (shiftDetailModal.status === "pending") {
-                          const currentRosterStatus = shiftDetailModal.rosterStatus || (weekOffset === 1 ? "OPEN_FOR_REGISTRATION" : "PENDING_APPROVAL");
-
-                          // CASE B: Roster entered Manager Review (PENDING_APPROVAL) -> Cannot direct cancel, must create Request
-                          if (currentRosterStatus === "PENDING_APPROVAL") {
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setShiftCancelTarget(shiftDetailModal);
-                                  setShiftCancelReason("");
-                                  setShowShiftCancelModal(true);
-                                }}
-                                className="flex-[2] py-3.5 bg-amber-50 border-2 border-amber-500 text-amber-700 hover:bg-amber-100 font-bold rounded-xl transition-all shadow-sm active:scale-[0.98] text-xs uppercase tracking-wider flex items-center justify-center gap-1.5"
-                              >
-                                <AlertCircle className="w-4 h-4 text-amber-600" />
-                                Yêu cầu hủy đăng ký
-                              </button>
-                            );
-                          }
-
-                          // CASE A: Still in OPEN_FOR_REGISTRATION -> Direct cancellation baseline
-                          if (currentRosterStatus === "OPEN_FOR_REGISTRATION") {
-                            return (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const res = handleShiftAction(shiftDetailModal.id, "cancel");
-                                  if (res) {
-                                    setToast({message: "Đã hủy đăng ký ca.", type: 'success'});
-                                    setShiftDetailModal(null);
-                                  }
-                                }}
-                                className="flex-[2] py-3.5 bg-white border-2 border-red-500 text-red-500 hover:bg-red-50 font-bold rounded-xl transition-all shadow-sm active:scale-[0.98] text-xs uppercase tracking-wider"
-                              >
-                                Hủy đăng ký
-                              </button>
-                            );
-                          }
-
-                          // CASE D: PUBLISHED -> No cancellation request flow available
-                          return null;
-                        }
-
-                        // 3. Skill Eligibility Check
-                        const activeSkills = user?.skillTags
-                          ? user.skillTags.filter((st: any) => st.status === "ACTIVE").map((st: any) => st.skillTagName)
-                          : user?.skills || [];
-
-                        const hasMatchedSkill = (shiftDetailModal.slots
-                          ? shiftDetailModal.slots.map((s) => s.skillTag)
-                          : [shiftDetailModal.skillTag]
-                        ).some((t) => activeSkills.includes(t));
-
-                        if (!hasMatchedSkill) {
-                          return (
-                            <button
-                              disabled
-                              className="flex-[2] py-3.5 bg-slate-100 text-slate-400 font-bold rounded-xl cursor-not-allowed flex items-center justify-center gap-1.5 text-xs uppercase tracking-wider border border-slate-200"
-                            >
-                              <Lock className="w-4 h-4" />
-                              Không đúng kỹ năng
-                            </button>
-                          );
-                        }
-
-                        // 4. Shift Capacity & Slot Capacity Check
-                        const isShiftOverallFull =
-                          shiftDetailModal.maxStaff > 0 &&
-                          (shiftDetailModal.currentStaff || 0) >= shiftDetailModal.maxStaff;
-
-                        const hasMatchedSkillAndSlot = shiftDetailModal.slots
-                          ? shiftDetailModal.slots.some(
-                              (s) =>
-                                activeSkills.includes(s.skillTag) &&
-                                s.current < s.max,
-                            )
-                          : !isShiftOverallFull;
-
-                        if (isShiftOverallFull || !hasMatchedSkillAndSlot) {
-                          return (
-                            <button
-                              disabled
-                              className="flex-[2] py-3.5 bg-slate-100 text-slate-400 font-bold rounded-xl cursor-not-allowed transition-all border border-slate-200 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5"
-                            >
-                              <Lock className="w-4 h-4" />
-                              Ca đã đầy
-                            </button>
-                          );
-                        }
-
-                        const needsSlotSelection =
-                          shiftDetailModal.slots && selectedSlotId === null;
-
-                        if (shiftDetailModal.status === "open") {
-                          return (
-                            <button
-                              disabled={!!needsSlotSelection}
-                              onClick={() => {
-                                const res = handleShiftAction(shiftDetailModal.id, "register");
-                                if (res) {
-                                  setToast({message: "Đăng ký ca thành công! Ca đang được CHỜ DUYỆT.", type: 'success'});
-                                  setShiftDetailModal(null);
-                                }
-                              }}
-                              className={cn(
-                                "flex-[2] py-3.5 font-bold rounded-xl flex items-center justify-center transition-all shadow-md text-xs uppercase tracking-wider",
-                                needsSlotSelection
-                                  ? "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
-                                  : "bg-[#558BAD] hover:bg-[#446E8A] text-white shadow-[#558BAD]/20 active:scale-[0.98]",
-                              )}
-                            >
-                              {needsSlotSelection
-                                ? "Chọn Kỹ năng"
-                                : "Đăng ký ngay"}
-                            </button>
-                          );
-                        }
-
+                      if (
+                        activeInspectedShift.status !== "pending" &&
+                        hasLeaveConflict(activeInspectedShift.date)
+                      ) {
                         return (
                           <button
                             disabled
-                            className="flex-[2] py-3.5 bg-slate-100 text-slate-400 font-bold rounded-xl cursor-not-allowed transition-all border border-slate-200 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5"
+                            className="flex-[2] min-h-[46px] bg-amber-50 border border-amber-200 text-amber-700 font-bold rounded-xl cursor-not-allowed flex items-center justify-center gap-1.5 text-xs uppercase tracking-wider"
+                          >
+                            <Lock className="w-4 h-4 text-amber-600" />
+                            Trùng lịch nghỉ phép
+                          </button>
+                        );
+                      }
+
+                      const isModalBranchEligible =
+                        activeInspectedShift.isSupportShift ||
+                        (user?.workingBranches
+                          ? user.workingBranches.some(
+                              (b: any) =>
+                                b.status === "ACTIVE" &&
+                                (b.branchName === activeInspectedShift.storeName ||
+                                  b.branchId === activeInspectedShift.branchId)
+                            )
+                          : user?.authorizedBranches?.includes(
+                              activeInspectedShift.storeName
+                            ) ?? true);
+
+                      if (!isModalBranchEligible) {
+                        return (
+                          <button
+                            disabled
+                            className="flex-[2] min-h-[46px] bg-amber-50 border border-amber-200 text-amber-700 font-bold rounded-xl cursor-not-allowed flex items-center justify-center gap-1.5 text-xs uppercase tracking-wider"
+                          >
+                            <Lock className="w-4 h-4 text-amber-600" />
+                            Ngoài chi nhánh làm việc
+                          </button>
+                        );
+                      }
+
+                      if (activeInspectedShift.status === "pending") {
+                        const currentRosterStatus =
+                          activeInspectedShift.rosterStatus ||
+                          (weekOffset === 1
+                            ? "OPEN_FOR_REGISTRATION"
+                            : "PENDING_APPROVAL");
+
+                        if (currentRosterStatus === "PENDING_APPROVAL") {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShiftCancelTarget(activeInspectedShift);
+                                setShiftCancelReason("");
+                                setShowShiftCancelModal(true);
+                              }}
+                              className="flex-[2] min-h-[46px] bg-amber-50 border-2 border-amber-500 text-amber-700 hover:bg-amber-100 font-bold rounded-xl transition-all active:scale-[0.98] text-xs uppercase tracking-wider flex items-center justify-center gap-1.5"
+                            >
+                              <AlertCircle className="w-4 h-4 text-amber-600" />
+                              Yêu cầu hủy đăng ký
+                            </button>
+                          );
+                        }
+
+                        if (currentRosterStatus === "OPEN_FOR_REGISTRATION") {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res = handleShiftAction(
+                                  activeInspectedShift.id,
+                                  "cancel"
+                                );
+                                if (res) {
+                                  setToast({
+                                    message: "Đã hủy đăng ký ca.",
+                                    type: "success",
+                                  });
+                                  setShiftDetailModal(null);
+                                }
+                              }}
+                              className="flex-[2] min-h-[46px] bg-white border-2 border-red-500 text-red-500 hover:bg-red-50 font-bold rounded-xl transition-all active:scale-[0.98] text-xs uppercase tracking-wider"
+                            >
+                              Hủy đăng ký
+                            </button>
+                          );
+                        }
+
+                        return null;
+                      }
+
+                      const activeSkills = user?.skillTags
+                        ? user.skillTags
+                            .filter((st: any) => st.status === "ACTIVE")
+                            .map((st: any) => st.skillTagName)
+                        : user?.skills || [];
+
+                      const hasMatchedSkill = (
+                        activeInspectedShift.slots
+                          ? activeInspectedShift.slots.map((s) => s.skillTag)
+                          : [activeInspectedShift.skillTag]
+                      ).some((t) => activeSkills.includes(t));
+
+                      if (!hasMatchedSkill) {
+                        return (
+                          <button
+                            disabled
+                            className="flex-[2] min-h-[46px] bg-slate-100 text-slate-400 font-bold rounded-xl cursor-not-allowed flex items-center justify-center gap-1.5 text-xs uppercase tracking-wider border border-slate-200"
+                          >
+                            <Lock className="w-4 h-4" />
+                            Không đúng kỹ năng
+                          </button>
+                        );
+                      }
+
+                      const isShiftOverallFull =
+                        activeInspectedShift.maxStaff > 0 &&
+                        (activeInspectedShift.currentStaff || 0) >=
+                          activeInspectedShift.maxStaff;
+
+                      const hasMatchedSkillAndSlot = activeInspectedShift.slots
+                        ? activeInspectedShift.slots.some(
+                            (s) =>
+                              activeSkills.includes(s.skillTag) &&
+                              s.current < s.max
+                          )
+                        : !isShiftOverallFull;
+
+                      if (isShiftOverallFull || !hasMatchedSkillAndSlot) {
+                        return (
+                          <button
+                            disabled
+                            className="flex-[2] min-h-[46px] bg-slate-100 text-slate-400 font-bold rounded-xl cursor-not-allowed transition-all border border-slate-200 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5"
                           >
                             <Lock className="w-4 h-4" />
                             Ca đã đầy
                           </button>
                         );
-                      })()}
-                    </div>
-                  );
-                })()}
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+                      }
+
+                      const needsSlotSelection =
+                        activeInspectedShift.slots && selectedSlotId === null;
+
+                      if (activeInspectedShift.status === "open") {
+                        return (
+                          <button
+                            type="button"
+                            disabled={!!needsSlotSelection}
+                            onClick={() => {
+                              const res = handleShiftAction(
+                                activeInspectedShift.id,
+                                "register"
+                              );
+                              if (res) {
+                                setToast({
+                                  message:
+                                    "Đăng ký ca thành công! Ca đang được CHỜ DUYỆT.",
+                                  type: "success",
+                                });
+                                setShiftDetailModal(null);
+                              }
+                            }}
+                            className={cn(
+                              "flex-[2] min-h-[46px] font-bold rounded-xl flex items-center justify-center transition-all shadow-sm text-xs uppercase tracking-wider",
+                              needsSlotSelection
+                                ? "bg-slate-100 text-slate-400 cursor-not-allowed border border-slate-200"
+                                : "bg-[#558BAD] hover:bg-[#446E8A] text-white active:scale-[0.98]"
+                            )}
+                          >
+                            {needsSlotSelection ? "Chọn Kỹ năng" : "Đăng ký ngay"}
+                          </button>
+                        );
+                      }
+
+                      return (
+                        <button
+                          disabled
+                          className="flex-[2] min-h-[46px] bg-slate-100 text-slate-400 font-bold rounded-xl cursor-not-allowed transition-all border border-slate-200 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5"
+                        >
+                          <Lock className="w-4 h-4" />
+                          Ca đã đầy
+                        </button>
+                      );
+                    })()}
+                  </div>
+                );
+              })()
+            : undefined
+        }
+      />
 
       {/* ======================= MODAL: EMPLOYEE CANCEL REQUEST BOTTOM SHEET ======================= */}
       <AnimatePresence>
@@ -2706,35 +2771,50 @@ export default function Schedule() {
               {/* Content */}
               <div className="p-5 overflow-y-auto space-y-4 text-xs">
                 {/* Read-only Shift Summary */}
-                <div className="bg-amber-50/60 border border-amber-200 rounded-xl p-3.5 space-y-2">
-                  <h4 className="font-bold text-amber-900 uppercase tracking-wide">Thông tin ca đăng ký</h4>
-                  <div className="space-y-1.5 text-gray-700">
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Tên ca:</span>
-                      <span className="font-bold text-slate-900">{shiftCancelTarget.shiftName}</span>
+                {(() => {
+                  const cancelTargetModel = resolveShiftDisplayModel(shiftCancelTarget);
+                  return (
+                    <div className="bg-amber-50/60 border border-amber-200 rounded-xl p-3.5 space-y-2">
+                      <h4 className="font-bold text-amber-900 uppercase tracking-wide">Thông tin ca đăng ký</h4>
+                      <div className="space-y-1.5 text-gray-700">
+                        <div className="flex justify-between gap-3">
+                          <span className="text-gray-500 shrink-0">Mã ca:</span>
+                          <span className="font-mono font-bold text-slate-900 text-right break-words [overflow-wrap:anywhere]">
+                            {cancelTargetModel.instanceCodeDisplay}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span className="text-gray-500 shrink-0">Mã ca chuẩn:</span>
+                          <span className="font-mono font-semibold text-[#375A72] text-right break-words [overflow-wrap:anywhere]">
+                            {cancelTargetModel.globalShiftCodeDisplay}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span className="text-gray-500 shrink-0">Ngày làm việc:</span>
+                          <span className="font-bold text-right">
+                            {cancelTargetModel.workDateLabel}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span className="text-gray-500 shrink-0">Giờ làm việc:</span>
+                          <span className="font-bold font-mono text-[#558BAD] text-right">
+                            {cancelTargetModel.scheduledTimeStr} ({cancelTargetModel.scheduledDurationLabel})
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span className="text-gray-500 shrink-0">Chi nhánh:</span>
+                          <span className="font-bold text-right">{cancelTargetModel.branchName}</span>
+                        </div>
+                        <div className="flex justify-between gap-3">
+                          <span className="text-gray-500 shrink-0">Vị trí / Kỹ năng:</span>
+                          <span className="font-bold text-slate-900 bg-white px-2 py-0.5 rounded border border-amber-200">
+                            {resolveSkillLabel(shiftCancelTarget.requestedSkillTagId || shiftCancelTarget.skillTag)}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Ngày làm việc:</span>
-                      <span className="font-bold">
-                        {shiftCancelTarget.date instanceof Date ? format(shiftCancelTarget.date, "EEEE, dd/MM/yyyy", { locale: vi }) : "N/A"}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Giờ làm việc:</span>
-                      <span className="font-bold font-mono text-[#558BAD]">{shiftCancelTarget.timeStr} ({shiftCancelTarget.hours}h)</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Chi nhánh:</span>
-                      <span className="font-bold">{shiftCancelTarget.storeName}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-gray-500">Vị trí / Kỹ năng:</span>
-                      <span className="font-bold text-slate-900 bg-white px-2 py-0.5 rounded border border-amber-200">
-                        {resolveSkillLabel(shiftCancelTarget.requestedSkillTagId || shiftCancelTarget.skillTag)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                  );
+                })()}
 
                 {/* Duplicate protection warning */}
                 {(() => {

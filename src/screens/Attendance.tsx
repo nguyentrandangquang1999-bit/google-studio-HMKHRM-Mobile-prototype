@@ -53,6 +53,9 @@ import {
 } from "@/lib/evidenceValidation";
 import { getEmployeeTicketDisplayTitle } from "@/lib/attendancePresentationLabels";
 import { attendanceEvidenceApi } from "@/services/attendanceEvidenceAdapter";
+import { UnifiedShiftCard } from "@/components/shift-display/UnifiedShiftCard";
+import { UnifiedShiftDetailSheet } from "@/components/shift-display/UnifiedShiftDetailSheet";
+import { resolveShiftInstanceByIdOrSnapshot } from "@/lib/shiftDisplayAdapter";
 
 type AttState =
   | "checking_location"
@@ -99,6 +102,8 @@ export default function Attendance() {
   const [lastCheckedTime, setLastCheckedTime] = useState<string>(
     format(new Date(), "HH:mm:ss")
   );
+  const [inspectedAttendanceShift, setInspectedAttendanceShift] =
+    useState<Shift | null>(null);
   const [isCheckingSecurity, setIsCheckingSecurity] = useState(false);
 
   // App State from Context
@@ -2631,204 +2636,213 @@ export default function Attendance() {
                     !isCurrentActive &&
                     !isAdhocTransitionEligible;
 
+                  const shiftCategoryLabel = shift.isAdhoc
+                    ? "Ca bổ sung"
+                    : shift.isSupportShift
+                    ? "Hỗ trợ"
+                    : shift.isReturnShift
+                    ? "Ca quay lại"
+                    : "Tiêu chuẩn";
+
+                  const borderHighlightClass = isCurrentActive
+                    ? "border-emerald-500 ring-2 ring-emerald-500/15 bg-white"
+                    : isAdhocTransitionEligible
+                    ? "border-amber-400 bg-amber-50/15 ring-2 ring-amber-400/10"
+                    : shift.isReturnShift
+                    ? "border-amber-200 bg-amber-50/20"
+                    : shift.isSupportShift
+                    ? "border-indigo-200 bg-indigo-50/20"
+                    : undefined;
+
                   return (
-                    <div
+                    <UnifiedShiftCard
                       key={shift.id}
-                      className={cn(
-                        "p-4 rounded-2xl border transition-all relative overflow-hidden bg-white shadow-card",
-                        isCurrentActive
-                          ? "border-emerald-500 ring-2 ring-emerald-500/15"
-                          : isAdhocTransitionEligible
-                          ? "border-amber-400 bg-amber-50/15 ring-2 ring-amber-400/10"
-                          : isBlockedByActive
-                          ? "border-slate-200 bg-slate-50/40 opacity-85"
-                          : shift.isReturnShift
-                          ? "border-amber-200 bg-amber-50/20"
-                          : shift.isSupportShift
-                          ? "border-indigo-200 bg-indigo-50/20"
-                          : "border-slate-100"
-                      )}
-                    >
-                      <div className="flex justify-between items-start mb-3">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-display text-xl font-black text-slate-900">
-                              {shift.timeStr}
+                      shift={shift}
+                      variant="ATTENDANCE"
+                      onInspectDetail={(s) => setInspectedAttendanceShift(s)}
+                      subdued={isBlockedByActive}
+                      highlightedBorderClass={borderHighlightClass}
+                      statusSlot={
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <span
+                            className={cn(
+                              "text-[10px] font-bold px-2 py-0.5 rounded-md border",
+                              shift.isAdhoc
+                                ? "bg-purple-50 text-purple-700 border-purple-200"
+                                : shift.isSupportShift
+                                ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                                : shift.isReturnShift
+                                ? "bg-amber-50 text-amber-800 border-amber-200"
+                                : "bg-[#F0F6FA] text-[#375A72] border-[#558BAD]/25"
+                            )}
+                          >
+                            {shiftCategoryLabel}
+                          </span>
+
+                          {isCurrentActive && (
+                            <span className="inline-flex items-center gap-1.5 text-[10px] font-bold bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-md border border-emerald-300">
+                              Đang trong ca
                             </span>
+                          )}
 
-                            {/* Attendance State Badges */}
-                            {isCurrentActive && (
-                              <span className="inline-flex items-center gap-1.5 text-[10px] font-black bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-full border border-emerald-300">
-                                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                                Đang trong ca
-                              </span>
-                            )}
+                          {isAdhocTransitionEligible && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-amber-50 text-amber-700 px-2.5 py-0.5 rounded-md border border-amber-300">
+                              <ArrowLeftRight className="w-3 h-3 text-amber-600" />
+                              Chuyển tiếp từ ca đột xuất
+                            </span>
+                          )}
 
-                            {isAdhocTransitionEligible && (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-black bg-amber-50 text-amber-700 px-2.5 py-0.5 rounded-full border border-amber-300">
-                                <ArrowLeftRight className="w-3 h-3 text-amber-600" />
-                                Chuyển tiếp từ ca đột xuất
-                              </span>
-                            )}
+                          {isSupportBlocked && !isAdhocTransitionEligible && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-indigo-50 text-indigo-700 px-2.5 py-0.5 rounded-md border border-indigo-200">
+                              <Lock className="w-3 h-3 text-indigo-500" />
+                              Cần Check-out ca trước
+                            </span>
+                          )}
 
-                            {isSupportBlocked && !isAdhocTransitionEligible && (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-black bg-indigo-50 text-indigo-700 px-2.5 py-0.5 rounded-full border border-indigo-200">
-                                <Lock className="w-3 h-3 text-indigo-500" />
-                                Cần Check-out ca trước
-                              </span>
-                            )}
-
-                            {isSplitIntersection && !isSupportBlocked && !isAdhocTransitionEligible && (
-                              <span className="inline-flex items-center gap-1 text-[10px] font-black bg-orange-50 text-orange-700 px-2.5 py-0.5 rounded-full border border-orange-300">
+                          {isSplitIntersection &&
+                            !isSupportBlocked &&
+                            !isAdhocTransitionEligible && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-orange-50 text-orange-700 px-2.5 py-0.5 rounded-md border border-orange-300">
                                 <AlertTriangle className="w-3 h-3 text-orange-600" />
                                 Giao thoa ca gãy
                               </span>
                             )}
 
-                            {isBlockedByActive &&
-                              !isSupportBlocked &&
-                              !isSplitIntersection &&
-                              !isAdhocTransitionEligible && (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-black bg-slate-100 text-slate-500 px-2.5 py-0.5 rounded-full border border-slate-200">
-                                  <Lock className="w-3 h-3 text-slate-400" />
-                                  Đang trong ca khác
-                                </span>
-                              )}
-
-                            {shift.isSupportShift && !isSupportBlocked && (
-                              <span className="text-[9px] font-black bg-indigo-100 text-indigo-700 px-2 py-0.5 rounded uppercase tracking-wider border border-indigo-200">
-                                HỖ TRỢ
+                          {isBlockedByActive &&
+                            !isSupportBlocked &&
+                            !isSplitIntersection &&
+                            !isAdhocTransitionEligible && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-slate-100 text-slate-600 px-2.5 py-0.5 rounded-md border border-slate-200">
+                                <Lock className="w-3 h-3 text-slate-400" />
+                                Đang trong ca khác
                               </span>
                             )}
-                            {shift.isReturnShift && (
-                              <span className="text-[9px] font-black bg-amber-100 text-amber-800 px-2 py-0.5 rounded uppercase tracking-wider border border-amber-200">
-                                CA QUAY LẠI
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-600 mt-1.5">
-                            <span className="flex items-center gap-1 text-[#558BAD] font-bold">
-                              <MapPin className="w-3 h-3 shrink-0" />
-                              {shift.storeName}
-                            </span>
-                            <span className="text-slate-300">•</span>
-                            <span>{shift.shiftName}</span>
-                            <span className="text-slate-300">•</span>
-                            <span className="bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded text-[11px] font-bold">
-                              Vị trí: {shift.assignedSkillTagId || shift.requestedSkillTagId || shift.skillTag}
-                            </span>
-                          </div>
                         </div>
-
-                        <span className="text-[10px] font-bold bg-slate-100 text-slate-600 px-2 py-1 rounded-md shrink-0">
-                          {shift.hours} giờ
+                      }
+                      operationalMetaSlot={
+                        <span className="font-medium text-slate-700">
+                          Vị trí:{" "}
+                          {shift.assignedSkillTagId ||
+                            shift.requestedSkillTagId ||
+                            shift.skillTag}
                         </span>
-                      </div>
-
-                      {/* Action CTAs according to Single Active Attendance Guard */}
-                      {isCurrentActive ? (
-                        <div>
+                      }
+                      actionFooter={
+                        isCurrentActive ? (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => handleResumeActiveShift(shift)}
+                              className="w-full min-h-[44px] bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-sm active:scale-98 transition-all"
+                            >
+                              <span>Tiếp tục chấm công</span>
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </button>
+                            <p className="text-[11px] text-emerald-700 font-medium mt-1.5 text-center">
+                              Ca làm việc này đang hoạt động. Bấm để quay lại phiên chấm công.
+                            </p>
+                          </div>
+                        ) : isAdhocTransitionEligible ? (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => setShowTransitionModal(shift)}
+                              className="w-full min-h-[44px] bg-amber-500 hover:bg-amber-600 text-white font-bold py-2.5 rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-sm active:scale-98 transition-all"
+                            >
+                              <ArrowLeftRight className="w-3.5 h-3.5" />
+                              <span>Chuyển sang ca này</span>
+                            </button>
+                            <p className="text-[11px] text-amber-700 font-medium mt-1.5 bg-amber-50/70 p-2 rounded-lg border border-amber-200/60">
+                              Cho phép tự động kết thúc ca đột xuất và chuyển sang ca làm việc chuẩn.
+                            </p>
+                          </div>
+                        ) : isSupportBlocked ? (
+                          <div>
+                            <button
+                              type="button"
+                              disabled
+                              className="w-full min-h-[44px] bg-slate-100 text-slate-400 font-bold py-2.5 rounded-xl text-xs uppercase tracking-wider cursor-not-allowed border border-slate-200 flex items-center justify-center gap-1.5"
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>Cần Check-out ca hiện tại</span>
+                            </button>
+                            <p className="text-[11px] text-slate-500 font-medium mt-1.5 bg-slate-50 p-2 rounded-lg border border-slate-200/60">
+                              Bạn cần hoàn tất Check-out tại{" "}
+                              <span className="font-bold text-slate-700">
+                                {activeAttendance?.storeName}
+                              </span>{" "}
+                              trước khi Check-in ca hỗ trợ tại{" "}
+                              <span className="font-bold text-slate-700">
+                                {shift.storeName}
+                              </span>
+                              .
+                            </p>
+                          </div>
+                        ) : isSplitIntersection ? (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                activeAttendance &&
+                                setShowSplitShiftModal({
+                                  activeShift: activeAttendance,
+                                  targetShift: shift,
+                                })
+                              }
+                              className="w-full min-h-[44px] bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-300 font-bold py-2.5 rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 active:scale-98 transition-all"
+                            >
+                              <span>Hoàn tất ca trước để vào ca</span>
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                            <p className="text-[11px] text-orange-700 font-medium mt-1.5 bg-orange-50/70 p-2 rounded-lg border border-orange-200/60">
+                              Bạn đang chấm công{" "}
+                              <span className="font-bold">
+                                {activeAttendance?.timeStr}
+                              </span>
+                              . Cần Check-out ca trước để bắt đầu ca mới.
+                            </p>
+                          </div>
+                        ) : isBlockedByActive ? (
+                          <div>
+                            <button
+                              type="button"
+                              disabled
+                              className="w-full min-h-[44px] bg-slate-100 text-slate-400 font-bold py-2.5 rounded-xl text-xs uppercase tracking-wider cursor-not-allowed border border-slate-200 flex items-center justify-center gap-1.5"
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                              <span>Đang trong ca khác</span>
+                            </button>
+                            <p className="text-[11px] text-slate-500 font-medium mt-1.5 bg-slate-50 p-2 rounded-lg border border-slate-200/60">
+                              Bạn đang chấm công ca{" "}
+                              <span className="font-bold text-slate-700">
+                                {activeAttendance?.timeStr}
+                              </span>
+                              . Vui lòng hoàn tất ca hiện tại trước khi vào ca khác.
+                            </p>
+                          </div>
+                        ) : (
                           <button
-                            onClick={() => handleResumeActiveShift(shift)}
-                            className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-98 transition-all"
+                            type="button"
+                            onClick={() => {
+                              setActiveShiftId(shift.id);
+                              setShiftType(
+                                shift.shiftName.includes("Tối") ||
+                                  shift.shiftName.includes("Đêm")
+                                  ? "night"
+                                  : "morning"
+                              );
+                              setOpenChecks([false, false, false]);
+                              setCloseChecks([false, false, false]);
+                              setAttState("pending_in");
+                            }}
+                            className="w-full min-h-[44px] bg-[#558BAD] hover:bg-[#446E8A] text-white font-bold py-2.5 rounded-xl text-xs transition-all shadow-sm uppercase tracking-wider flex items-center justify-center gap-1.5 active:scale-98"
                           >
-                            <span>Tiếp tục chấm công</span>
-                            <ArrowRight className="w-3.5 h-3.5" />
-                          </button>
-                          <p className="text-[10px] text-emerald-700 font-medium mt-1.5 text-center">
-                            Ca làm việc này đang hoạt động. Bấm để quay lại phiên chấm công.
-                          </p>
-                        </div>
-                      ) : isAdhocTransitionEligible ? (
-                        <div>
-                          <button
-                            onClick={() => setShowTransitionModal(shift)}
-                            className="w-full bg-amber-500 hover:bg-amber-600 text-white font-bold py-2.5 rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 shadow-md shadow-amber-500/20 active:scale-98 transition-all"
-                          >
-                            <ArrowLeftRight className="w-3.5 h-3.5" />
-                            <span>Chuyển sang ca này</span>
-                          </button>
-                          <p className="text-[11px] text-amber-700 font-medium mt-1.5 bg-amber-50/70 p-2 rounded-lg border border-amber-200/60">
-                            Cho phép tự động kết thúc ca đột xuất và chuyển sang ca làm việc chuẩn.
-                          </p>
-                        </div>
-                      ) : isSupportBlocked ? (
-                        <div>
-                          <button
-                            disabled
-                            className="w-full bg-slate-100 text-slate-400 font-bold py-2.5 rounded-xl text-xs uppercase tracking-wider cursor-not-allowed border border-slate-200 flex items-center justify-center gap-1.5"
-                          >
-                            <Lock className="w-3.5 h-3.5" />
-                            <span>Cần Check-out ca hiện tại</span>
-                          </button>
-                          <p className="text-[11px] text-slate-500 font-medium mt-1.5 bg-slate-50 p-2 rounded-lg border border-slate-200/60">
-                            Bạn cần hoàn tất Check-out tại{" "}
-                            <span className="font-bold text-slate-700">{activeAttendance?.storeName}</span> trước
-                            khi Check-in ca hỗ trợ tại{" "}
-                            <span className="font-bold text-slate-700">{shift.storeName}</span>.
-                          </p>
-                        </div>
-                      ) : isSplitIntersection ? (
-                        <div>
-                          <button
-                            onClick={() =>
-                              activeAttendance &&
-                              setShowSplitShiftModal({
-                                activeShift: activeAttendance,
-                                targetShift: shift,
-                              })
-                            }
-                            className="w-full bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-300 font-bold py-2.5 rounded-xl text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 active:scale-98 transition-all"
-                          >
-                            <span>Hoàn tất ca trước để vào ca</span>
+                            <span>Vào chấm công ca này</span>
                             <ChevronRight className="w-3.5 h-3.5" />
                           </button>
-                          <p className="text-[11px] text-orange-700 font-medium mt-1.5 bg-orange-50/70 p-2 rounded-lg border border-orange-200/60">
-                            Bạn đang chấm công{" "}
-                            <span className="font-bold">
-                              {activeAttendance?.shiftName} ({activeAttendance?.timeStr})
-                            </span>
-                            . Cần Check-out ca trước để bắt đầu ca mới.
-                          </p>
-                        </div>
-                      ) : isBlockedByActive ? (
-                        <div>
-                          <button
-                            disabled
-                            className="w-full bg-slate-100 text-slate-400 font-bold py-2.5 rounded-xl text-xs uppercase tracking-wider cursor-not-allowed border border-slate-200 flex items-center justify-center gap-1.5"
-                          >
-                            <Lock className="w-3.5 h-3.5" />
-                            <span>Đang trong ca khác</span>
-                          </button>
-                          <p className="text-[11px] text-slate-500 font-medium mt-1.5 bg-slate-50 p-2 rounded-lg border border-slate-200/60">
-                            Bạn đang chấm công{" "}
-                            <span className="font-bold text-slate-700">
-                              {activeAttendance?.shiftName} ({activeAttendance?.timeStr})
-                            </span>
-                            . Vui lòng hoàn tất ca hiện tại trước khi vào ca khác.
-                          </p>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => {
-                            setActiveShiftId(shift.id);
-                            setShiftType(
-                              shift.shiftName.includes("Tối") || shift.shiftName.includes("Đêm")
-                                ? "night"
-                                : "morning"
-                            );
-                            setOpenChecks([false, false, false]);
-                            setCloseChecks([false, false, false]);
-                            setAttState("pending_in");
-                          }}
-                          className="w-full bg-[#558BAD] hover:bg-[#446E8A] text-white font-bold py-2.5 rounded-xl text-xs transition-all shadow-md shadow-[#558BAD]/20 uppercase tracking-wider flex items-center justify-center gap-1.5 active:scale-98"
-                        >
-                          <span>Vào chấm công ca này</span>
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
+                        )
+                      }
+                    />
                   );
                 })}
               </div>
@@ -3796,6 +3810,106 @@ export default function Attendance() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* SHARED UNIFIED SHIFT DETAIL SHEET (SCREEN 03: CHẤM CÔNG > DANH SÁCH CA HÔM NAY) */}
+      {(() => {
+        const resolvedAttShift = inspectedAttendanceShift
+          ? (resolveShiftInstanceByIdOrSnapshot(
+              inspectedAttendanceShift,
+              todayShifts
+            ) as Shift | null) || inspectedAttendanceShift
+          : null;
+        if (!resolvedAttShift) return null;
+
+        const isCurrentActive = activeAttendance?.shiftId === resolvedAttShift.id;
+        const shiftCategoryLabel = resolvedAttShift.isAdhoc
+          ? "Ca bổ sung (Đột xuất)"
+          : resolvedAttShift.isSupportShift
+          ? "Ca hỗ trợ liên chi nhánh"
+          : resolvedAttShift.isReturnShift
+          ? "Ca quay lại"
+          : "Ca tiêu chuẩn";
+
+        return (
+          <UnifiedShiftDetailSheet
+            shift={resolvedAttShift}
+            context="ATTENDANCE"
+            onClose={() => setInspectedAttendanceShift(null)}
+            zIndexClass="z-[220]"
+            statusBadgeSlot={
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#F0F6FA] text-[#375A72] border border-[#558BAD]/25">
+                  {resolvedAttShift.isAdhoc
+                    ? "Ca bổ sung"
+                    : resolvedAttShift.isSupportShift
+                    ? "Hỗ trợ"
+                    : resolvedAttShift.isReturnShift
+                    ? "Ca quay lại"
+                    : "Tiêu chuẩn"}
+                </span>
+                {isCurrentActive && (
+                  <span className="text-[10px] font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-md border border-emerald-300">
+                    Đang trong ca
+                  </span>
+                )}
+              </div>
+            }
+            contextSectionSlot={
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 space-y-2.5 text-[13px]">
+                <h4 className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+                  THÔNG TIN VẬN HÀNH CHẤM CÔNG
+                </h4>
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-[12px] font-medium text-slate-500">
+                    Phân loại ca
+                  </span>
+                  <span className="font-semibold text-slate-800 text-right">
+                    {shiftCategoryLabel}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-[12px] font-medium text-slate-500">
+                    Vị trí / Kỹ năng
+                  </span>
+                  <span className="font-semibold text-slate-800 text-right">
+                    {resolvedAttShift.assignedSkillTagId ||
+                      resolvedAttShift.requestedSkillTagId ||
+                      resolvedAttShift.skillTag ||
+                      "Chưa có dữ liệu"}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-[12px] font-medium text-slate-500">
+                    Trạng thái phiên hiện tại
+                  </span>
+                  <span
+                    className={cn(
+                      "font-semibold text-right",
+                      isCurrentActive ? "text-emerald-700" : "text-slate-700"
+                    )}
+                  >
+                    {isCurrentActive
+                      ? "Đang chấm công trong ca"
+                      : activeAttendance
+                      ? "Đang có ca khác hoạt động"
+                      : "Sẵn sàng vào ca"}
+                  </span>
+                </div>
+                {resolvedAttShift.adhocReason && (
+                  <div className="pt-2 border-t border-slate-100">
+                    <span className="block text-[12px] font-medium text-slate-500 mb-0.5">
+                      Lý do phát sinh ca bổ sung
+                    </span>
+                    <p className="text-[12.5px] font-medium text-slate-700">
+                      {resolvedAttShift.adhocReason}
+                    </p>
+                  </div>
+                )}
+              </div>
+            }
+          />
+        );
+      })()}
     </div>
   );
 }

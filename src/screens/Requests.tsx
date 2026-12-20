@@ -43,6 +43,13 @@ import {
 } from "@/lib/evidenceValidation";
 import { getEmployeeTicketDisplayTitle } from "@/lib/attendancePresentationLabels";
 import { attendanceEvidenceApi } from "@/services/attendanceEvidenceAdapter";
+import { CompactShiftReferenceCard } from "@/components/shift-display/CompactShiftReferenceCard";
+import { UnifiedShiftDetailSheet } from "@/components/shift-display/UnifiedShiftDetailSheet";
+import {
+  createHistoricalIdentitySnapshot,
+  resolveShiftInstanceByIdOrSnapshot,
+  ShiftInstanceLike,
+} from "@/lib/shiftDisplayAdapter";
 
 const formatDateDDMMYYYY = (d: any): string => {
   if (!d) return "";
@@ -76,6 +83,18 @@ const mockSentRequests = [
       peer: "Thanh Nhàn",
       giveShift: "Ca Sáng (20/11)",
       takeShift: "Không có",
+      currentShiftRef: {
+        id: "swap_s_01_cur",
+        instanceCode: "CA00000701",
+        globalShiftId: "gs_0800_1500",
+        shiftName: "Ca Sáng",
+        timeStr: "08:00 - 15:00",
+        date: "2026-11-20",
+        storeName: "HMK Nguyễn Trãi",
+        hours: 7,
+        skillTag: "Thu ngân",
+      } as ShiftInstanceLike,
+      targetShiftRef: null as ShiftInstanceLike | null,
     },
   },
   {
@@ -90,6 +109,29 @@ const mockSentRequests = [
       peer: "Hải Đăng",
       giveShift: "Ca Sáng (18/11)",
       takeShift: "Ca Chiều (19/11)",
+      currentShiftRef: {
+        id: "swap_s_04_cur",
+        instanceCode: "CA00000702",
+        globalShiftId: "gs_0800_1500",
+        shiftName: "Ca Sáng",
+        timeStr: "08:00 - 15:00",
+        date: "2026-11-18",
+        storeName: "HMK Nguyễn Trãi",
+        hours: 7,
+        skillTag: "Tư vấn",
+      } as ShiftInstanceLike,
+      targetShiftRef: {
+        id: "swap_s_04_tgt",
+        instanceCode: "CA00000703",
+        instanceName: "Ca chiều đồng nghiệp Hải Đăng",
+        globalShiftId: "gs_1500_2200",
+        shiftName: "Ca Chiều",
+        timeStr: "15:00 - 22:00",
+        date: "2026-11-19",
+        storeName: "HMK Nguyễn Trãi",
+        hours: 7,
+        skillTag: "Tư vấn",
+      } as ShiftInstanceLike | null,
       rejectReason:
         'Đồng nghiệp từ chối: "Mình có việc bận đột xuất rồi bạn nhé"',
     },
@@ -106,6 +148,18 @@ const mockSentRequests = [
       peer: "Trần Vũ",
       giveShift: "Ca Chiều (15/11)",
       takeShift: "Không có",
+      currentShiftRef: {
+        id: "swap_s_05_cur",
+        instanceCode: "CA00000704",
+        globalShiftId: "gs_1500_2200",
+        shiftName: "Ca Chiều",
+        timeStr: "15:00 - 22:00",
+        date: "2026-11-15",
+        storeName: "HMK Nguyễn Trãi",
+        hours: 7,
+        skillTag: "Tư vấn",
+      } as ShiftInstanceLike,
+      targetShiftRef: null as ShiftInstanceLike | null,
       rejectReason: 'Quản lý từ chối: "Trần Vũ chưa đủ cứng để đứng ca 1 mình"',
     },
   },
@@ -125,6 +179,16 @@ const mockReceivedRequests = [
     detail: {
       peer: "Hệ thống báo lỗi",
       msg: "Ca làm việc tối qua đã bị đóng tự động do bạn quên check-out.",
+      relatedShift: {
+        id: "s-alert-out-032",
+        instanceCode: "CA00000604",
+        globalShiftId: "gs_1400_2200_std8",
+        shiftName: "Ca Chiều",
+        timeStr: "14:00 - 22:00",
+        date: "2026-07-29",
+        storeName: "HMK Nguyễn Trãi",
+        hours: 8,
+      } as ShiftInstanceLike,
     },
   },
   {
@@ -140,6 +204,16 @@ const mockReceivedRequests = [
     detail: {
       peer: "Hệ thống báo lỗi",
       msg: "Hệ thống không ghi nhận giờ Check-in ca sáng.",
+      relatedShift: {
+        id: "s-alert-in-017",
+        instanceCode: "CA00000605",
+        globalShiftId: "gs_0800_1500",
+        shiftName: "Ca Sáng",
+        timeStr: "08:00 - 15:00",
+        date: "2026-05-21",
+        storeName: "HMK Nguyễn Trãi",
+        hours: 7,
+      } as ShiftInstanceLike,
     },
   },
   {
@@ -154,6 +228,29 @@ const mockReceivedRequests = [
       peer: "Đoàn Tú",
       giveShift: "Ca Đêm (22/11)",
       takeShift: "Ca Sáng (23/11)",
+      currentShiftRef: {
+        id: "swap_s_02_cur",
+        instanceCode: "CA00000706",
+        globalShiftId: "gs_0800_1500",
+        shiftName: "Ca Sáng",
+        timeStr: "08:00 - 15:00",
+        date: "2026-11-23",
+        storeName: "HMK Nguyễn Trãi",
+        hours: 7,
+        skillTag: "Tư vấn",
+      } as ShiftInstanceLike,
+      targetShiftRef: {
+        id: "swap_s_02_tgt",
+        instanceCode: "CA00000705",
+        instanceName: "Ca đêm đề xuất đổi từ Đoàn Tú",
+        globalShiftId: "gs_0000_0800_night",
+        shiftName: "Ca Đêm",
+        timeStr: "00:00 - 08:00",
+        date: "2026-11-22",
+        storeName: "HMK Nguyễn Trãi",
+        hours: 8,
+        skillTag: "Tư vấn",
+      } as ShiftInstanceLike | null,
       msg: "Tuần này mình kẹt lịch học, đổi giúp mình nhé!",
     },
     isActionable: true,
@@ -258,6 +355,18 @@ export default function Requests() {
 
   // Pending Leave Cancel Confirmation Modal State
   const [showPendingCancelModal, setShowPendingCancelModal] = useState(false);
+
+  // Shared Unified Shift Detail Sheet State (Screen 04: Menu "Yêu cầu" — strictly read-only)
+  const [inspectedTicketShift, setInspectedTicketShift] =
+    useState<ShiftInstanceLike | null>(null);
+
+  const openTicketShiftDetail = (shiftRef: ShiftInstanceLike) => {
+    const resolved = resolveShiftInstanceByIdOrSnapshot(
+      shiftRef,
+      availableShifts
+    );
+    setInspectedTicketShift(resolved || shiftRef);
+  };
   const [pendingCancelTarget, setPendingCancelTarget] = useState<any>(null);
 
   // Ensure leaveType defaults to UNPAID_LEAVE if user is not eligible for Annual Leave
@@ -418,6 +527,11 @@ export default function Requests() {
         const scheduledMins = (s.hours || 8) * 60;
         return {
           shiftId: s.id,
+          instanceCode: s.instanceCode,
+          instanceName: s.instanceName,
+          globalShiftId: s.globalShiftId,
+          hasGlobalShiftRelationship: s.hasGlobalShiftRelationship,
+          identitySnapshot: createHistoricalIdentitySnapshot(s),
           date: typeof s.date === "string" ? s.date : s.date.toISOString().split("T")[0],
           shiftName: s.shiftName,
           timeStr: s.timeStr,
@@ -485,6 +599,11 @@ export default function Requests() {
 
       const relatedShift = foundShift ? {
         id: foundShift.id,
+        instanceCode: foundShift.instanceCode,
+        instanceName: foundShift.instanceName,
+        globalShiftId: foundShift.globalShiftId,
+        hasGlobalShiftRelationship: foundShift.hasGlobalShiftRelationship,
+        identitySnapshot: createHistoricalIdentitySnapshot(foundShift),
         shiftName: foundShift.shiftName,
         timeStr: foundShift.timeStr,
         storeName: foundShift.storeName,
@@ -550,6 +669,12 @@ export default function Requests() {
       if (storedList.length > 0) {
         finalShiftList = storedList.map((s) => ({
           id: s.shiftId || `s-${s.date}`,
+          shiftId: s.shiftId,
+          instanceCode: s.instanceCode,
+          instanceName: s.instanceName,
+          globalShiftId: s.globalShiftId,
+          hasGlobalShiftRelationship: s.hasGlobalShiftRelationship,
+          identitySnapshot: s.identitySnapshot,
           date: s.date,
           shiftName: s.shiftName,
           timeStr: s.timeStr || (s.startTime && s.endTime ? `${s.startTime} - ${s.endTime}` : "08:00 - 16:00"),
@@ -572,6 +697,12 @@ export default function Requests() {
 
         finalShiftList = matchedShifts.map((s) => ({
           id: s.id,
+          shiftId: s.id,
+          instanceCode: s.instanceCode,
+          instanceName: s.instanceName,
+          globalShiftId: s.globalShiftId,
+          hasGlobalShiftRelationship: s.hasGlobalShiftRelationship,
+          identitySnapshot: s.identitySnapshot,
           date: typeof s.date === "string" ? s.date : s.date.toISOString().split("T")[0],
           shiftName: s.shiftName,
           timeStr: s.timeStr,
@@ -1459,12 +1590,50 @@ export default function Requests() {
                     {renderStatus(req.status, req.statusLabel)}
                   </div>
 
+                  {/* Compact Shift Reference Card on Sent Request / Ticket Cards (Leave, Attendance Ticket, Shift Cancel) */}
+                  {(req.type === "attendance_ticket" || req.type === "shift_cancel") &&
+                    req.detail?.relatedShift && (
+                      <div className="mb-3">
+                        <CompactShiftReferenceCard
+                          shift={req.detail.relatedShift}
+                          onInspectDetail={openTicketShiftDetail}
+                        />
+                      </div>
+                    )}
+
+                  {req.type === "leave" &&
+                    req.detail?.affectedShiftList &&
+                    req.detail.affectedShiftList.length > 0 && (
+                      <div className="space-y-2 mb-3">
+                        {req.detail.affectedShiftList.map(
+                          (s: ShiftInstanceLike, idx: number) => (
+                            <CompactShiftReferenceCard
+                              key={s.id || s.shiftId || `${req.id}_${idx}`}
+                              shift={s}
+                              roleLabel={
+                                req.detail.affectedShiftList.length > 1
+                                  ? `Ca bị ảnh hưởng #${idx + 1}`
+                                  : "Ca bị ảnh hưởng"
+                              }
+                              onInspectDetail={openTicketShiftDetail}
+                            />
+                          )
+                        )}
+                      </div>
+                    )}
+
                   {(req.type === "forgot_in" || req.type === "forgot_out") &&
                     req.detail && (
                       <div className="bg-white border-2 border-red-50 rounded-xl p-3 mb-3 text-sm space-y-3">
                         <p className="text-xs text-red-900 font-medium leading-relaxed bg-red-50/60 p-2.5 rounded-lg border border-red-100">
                           {req.detail.msg}
                         </p>
+                        {req.detail.relatedShift && (
+                          <CompactShiftReferenceCard
+                            shift={req.detail.relatedShift}
+                            onInspectDetail={openTicketShiftDetail}
+                          />
+                        )}
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
@@ -1494,6 +1663,7 @@ export default function Requests() {
                               return;
                             }
                             // Create/open bound ticket for legacy seed alerts (TK-OUT-032 / TK-IN-017)
+                            const seedRef = (req.detail as any).relatedShift;
                             const syntheticTicket: AttendanceTicket = {
                               id: req.id,
                               employeeId: user?.id || "u1",
@@ -1501,13 +1671,26 @@ export default function Requests() {
                               date: new Date(),
                               reason: req.detail.msg || "",
                               useAnnualLeaveIntent: false,
-                              relatedShift: {
-                                id: `shift_${req.id}`,
-                                shiftName: req.type === "forgot_out" ? "Ca Chiều" : "Ca Sáng",
-                                timeStr: req.type === "forgot_out" ? "14:00 - 22:00" : "08:00 - 15:00",
-                                storeName: user?.homeBranchName || "HMK Nguyễn Trãi",
-                                hours: req.type === "forgot_out" ? 8 : 7,
-                              },
+                              relatedShift: seedRef
+                                ? {
+                                    id: seedRef.id || `shift_${req.id}`,
+                                    instanceCode: seedRef.instanceCode,
+                                    instanceName: seedRef.instanceName,
+                                    globalShiftId: seedRef.globalShiftId,
+                                    hasGlobalShiftRelationship: seedRef.hasGlobalShiftRelationship,
+                                    identitySnapshot: createHistoricalIdentitySnapshot(seedRef),
+                                    shiftName: seedRef.shiftName || (req.type === "forgot_out" ? "Ca Chiều" : "Ca Sáng"),
+                                    timeStr: seedRef.timeStr || (req.type === "forgot_out" ? "14:00 - 22:00" : "08:00 - 15:00"),
+                                    storeName: seedRef.storeName || user?.homeBranchName || "HMK Nguyễn Trãi",
+                                    hours: seedRef.hours || (req.type === "forgot_out" ? 8 : 7),
+                                  }
+                                : {
+                                    id: `shift_${req.id}`,
+                                    shiftName: req.type === "forgot_out" ? "Ca Chiều" : "Ca Sáng",
+                                    timeStr: req.type === "forgot_out" ? "14:00 - 22:00" : "08:00 - 15:00",
+                                    storeName: user?.homeBranchName || "HMK Nguyễn Trãi",
+                                    hours: req.type === "forgot_out" ? 8 : 7,
+                                  },
                               rawAttendanceFacts:
                                 req.type === "forgot_out"
                                   ? {
@@ -1561,16 +1744,17 @@ export default function Requests() {
                       </p>
 
                       {req.detail?.relatedShift && (
-                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs space-y-1">
-                          <div className="flex items-center justify-between font-bold text-slate-900">
-                            <span>{req.detail.relatedShift.shiftName} ({req.detail.relatedShift.timeStr})</span>
-                            <span className="text-slate-700 bg-white px-2 py-0.5 rounded text-[11px] border border-slate-200 font-semibold">
+                        <div className="space-y-1.5">
+                          <CompactShiftReferenceCard
+                            shift={req.detail.relatedShift}
+                            onInspectDetail={openTicketShiftDetail}
+                          />
+                          <div className="flex items-center justify-between px-1 text-[11px] text-slate-600">
+                            <span>Thời lượng vắng mặt ghi nhận trên phiếu:</span>
+                            <span className="font-semibold text-slate-800 tabular-nums">
                               {req.detail.hours} giờ ({req.detail.minutes} phút)
                             </span>
                           </div>
-                          <p className="text-slate-600 font-medium text-[11px]">
-                            🏬 {req.detail.relatedShift.storeName}
-                          </p>
                         </div>
                       )}
 
@@ -1765,20 +1949,22 @@ export default function Requests() {
                       </p>
 
                       {req.detail?.relatedShift && (
-                        <div className="bg-[#F0F6FA]/60 border border-[#558BAD]/20 rounded-lg p-2.5 text-xs space-y-1">
-                          <div className="flex items-center justify-between gap-2 font-bold text-slate-900">
-                            <span className="truncate">
-                              {req.detail.relatedShift.shiftName} ({req.detail.relatedShift.timeStr})
+                        <div className="space-y-1.5">
+                          <CompactShiftReferenceCard
+                            shift={req.detail.relatedShift}
+                            onInspectDetail={openTicketShiftDetail}
+                            headerMeta={
+                              (req as any).totalItemCount > 1
+                                ? `${(req as any).totalItemCount} mục giải trình`
+                                : undefined
+                            }
+                          />
+                          <div className="flex items-center justify-between px-1 text-[11px] text-slate-500">
+                            <span>Mã phiếu giải trình:</span>
+                            <span className="font-mono font-semibold text-slate-700">
+                              {req.id}
                             </span>
-                            {(req as any).totalItemCount > 1 && (
-                              <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-white text-[#446E8A] border border-[#558BAD]/30">
-                                {(req as any).totalItemCount} mục
-                              </span>
-                            )}
                           </div>
-                          <p className="text-slate-600 font-medium text-[11px]">
-                            {req.detail.relatedShift.storeName} · Mã phiếu: <span className="font-mono font-semibold">{req.id}</span>
-                          </p>
                         </div>
                       )}
 
@@ -1831,37 +2017,42 @@ export default function Requests() {
                   )}
 
                   {req.type === "swap" && req.detail && (
-                    <div className="bg-gray-50/50 border-2 border-gray-100 rounded-xl p-4 mb-3 text-sm">
+                    <div className="bg-slate-50/70 border border-slate-200/80 rounded-xl p-3.5 mb-3 text-sm space-y-2.5">
                       {req.detail.msg && (
-                        <p className="text-xs text-gray-600 italic mb-4 font-medium">
+                        <p className="text-xs text-slate-600 italic font-medium">
                           "{req.detail.msg}"
                         </p>
                       )}
-                      <div className="grid grid-cols-2 gap-4 text-xs mb-4">
-                        <div className="bg-white p-3 rounded-xl border-2 border-gray-100">
-                          <span className="text-gray-400 font-bold uppercase tracking-wider text-[10px] block mb-1">
-                            {activeTab === "received"
-                              ? "Bạn lấy ca:"
-                              : "Bạn bỏ ca:"}
-                          </span>
-                          <span className="font-bold text-gray-900 tracking-tight">
-                            {req.detail.giveShift}
-                          </span>
-                        </div>
-                        <div className="bg-white p-3 rounded-xl border-2 border-gray-100">
-                          <span className="text-gray-400 font-bold uppercase tracking-wider text-[10px] block mb-1">
-                            {activeTab === "received"
-                              ? "Bạn nhường ca:"
-                              : "Bồi hoàn ca:"}
-                          </span>
-                          <span className="font-bold text-gray-900 tracking-tight">
-                            {req.detail.takeShift}
-                          </span>
-                        </div>
+
+                      <div className="space-y-2">
+                        {(req.detail as any).currentShiftRef && (
+                          <CompactShiftReferenceCard
+                            shift={(req.detail as any).currentShiftRef}
+                            roleLabel="Ca hiện tại"
+                            onInspectDetail={openTicketShiftDetail}
+                          />
+                        )}
+
+                        {(req.detail as any).targetShiftRef ? (
+                          <CompactShiftReferenceCard
+                            shift={(req.detail as any).targetShiftRef}
+                            roleLabel="Ca muốn đổi"
+                            onInspectDetail={openTicketShiftDetail}
+                          />
+                        ) : (
+                          <div className="flex items-center justify-between px-1 pt-0.5 text-xs text-slate-600">
+                            <span className="font-semibold text-slate-500">
+                              Ca muốn đổi:
+                            </span>
+                            <span className="font-semibold text-slate-700">
+                              {req.detail.takeShift || "Không có (Nhường ca)"}
+                            </span>
+                          </div>
+                        )}
                       </div>
 
                       {req.detail.rejectReason && (
-                        <div className="pt-3 border-t-2 border-red-100 text-xs text-red-600 font-bold flex gap-2 items-start bg-red-50 p-3 rounded-xl mt-3">
+                        <div className="pt-2.5 border-t border-red-100 text-xs text-red-600 font-bold flex gap-2 items-start bg-red-50 p-3 rounded-xl">
                           <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
                           <p className="leading-relaxed">
                             {req.detail.rejectReason}
@@ -2568,21 +2759,18 @@ export default function Requests() {
                       </div>
 
                       <div>
-                        <span className="block text-[10px] text-gray-400 font-bold uppercase tracking-wider mb-1">Ca làm việc yêu cầu hủy</span>
+                        <span className="block text-[10px] text-gray-400 font-bold uppercase tracking-wider mb-1.5">Ca làm việc yêu cầu hủy</span>
                         {selectedLeave.detail.relatedShift ? (
-                          <div className="bg-amber-50/80 border border-amber-200 rounded-xl p-3 text-xs text-slate-900 font-medium space-y-1">
-                            <p className="font-bold text-slate-900 text-sm">
-                              {selectedLeave.detail.relatedShift.shiftName} ({selectedLeave.detail.relatedShift.timeStr})
-                            </p>
-                            <p className="text-slate-600">
-                              🏬 {selectedLeave.detail.branch} • ⏱️ {selectedLeave.detail.relatedShift.hours} giờ
-                            </p>
-                            <p className="text-slate-600">
-                              🏷️ Vị trí / Kỹ năng: <span className="font-bold text-slate-800">{resolveSkillLabel(selectedLeave.detail.requestedSkillTagId || selectedLeave.detail.relatedShift.skillTag)}</span>
-                            </p>
-                          </div>
+                          <CompactShiftReferenceCard
+                            shift={selectedLeave.detail.relatedShift}
+                            onInspectDetail={openTicketShiftDetail}
+                            headerMeta={`Vị trí: ${resolveSkillLabel(
+                              selectedLeave.detail.requestedSkillTagId ||
+                                selectedLeave.detail.relatedShift.skillTag
+                            )}`}
+                          />
                         ) : (
-                          <p className="font-medium text-gray-500 text-sm italic">Ca làm việc ID: {selectedLeave.detail.shiftId}</p>
+                          <p className="font-medium text-gray-500 text-sm italic">Chưa có dữ liệu ca tham chiếu</p>
                         )}
                       </div>
                     </>
@@ -2592,6 +2780,8 @@ export default function Requests() {
                     const origTicket: AttendanceTicket | undefined =
                       attendanceTickets.find((t) => t.id === selectedLeave.id) ||
                       selectedLeave.originalTicket;
+                    const ticketShiftRef =
+                      origTicket?.relatedShift || selectedLeave.detail?.relatedShift;
                     const ticketProgress = origTicket
                       ? computeTicketItemProgressSummary(
                           origTicket.ticketItems,
@@ -2607,6 +2797,13 @@ export default function Requests() {
                     );
                     return (
                       <div className="space-y-3 pt-1">
+                        {ticketShiftRef && (
+                          <CompactShiftReferenceCard
+                            shift={ticketShiftRef}
+                            roleLabel="Ca làm việc gắn với phiếu"
+                            onInspectDetail={openTicketShiftDetail}
+                          />
+                        )}
                         <TicketSubmissionReadback
                           ticketId={selectedLeave.id}
                           ticketTitle={selectedLeave.title}
@@ -2660,21 +2857,22 @@ export default function Requests() {
                   {selectedLeave.type !== "attendance_ticket" && selectedLeave.type !== "shift_cancel" && (
                     <div>
                       <span className="block text-[10px] text-gray-400 font-bold uppercase tracking-wider mb-1">Ca bị ảnh hưởng</span>
-                      <p className="font-bold text-gray-800 text-xs mb-1.5">
-                        {selectedLeave.detail.affectedShifts} ca ({selectedLeave.detail.affectedShiftMinutes || (selectedLeave.detail.affectedShifts * 480)} phút)
+                      <p className="font-bold text-gray-800 text-xs mb-2 tabular-nums">
+                        {selectedLeave.detail.affectedShifts} ca ({selectedLeave.detail.affectedShiftMinutes || (selectedLeave.detail.affectedShifts * 480)} phút tính phép)
                       </p>
                       {selectedLeave.detail.affectedShiftList && selectedLeave.detail.affectedShiftList.length > 0 && (
                         <div className="space-y-2">
-                          {selectedLeave.detail.affectedShiftList.map((s: any) => (
-                            <div key={s.id || s.shiftId || s.date} className="bg-amber-50/50 border border-amber-200/80 rounded-xl p-2.5 text-xs">
-                              <div className="flex items-center justify-between font-bold text-gray-900 mb-0.5">
-                                <span>{formatDateDDMMYYYY(s.date)} • {s.shiftName}</span>
-                                <span className="text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded text-[10px]">{s.hours || (s.scheduledDurationMinutes ? s.scheduledDurationMinutes / 60 : 8)} giờ</span>
-                              </div>
-                              <p className="text-gray-600 font-medium text-[11px]">
-                                ⏰ {s.timeStr} • 🏬 {s.storeName}
-                              </p>
-                            </div>
+                          {selectedLeave.detail.affectedShiftList.map((s: any, idx: number) => (
+                            <CompactShiftReferenceCard
+                              key={s.id || s.shiftId || `${s.date}_${idx}`}
+                              shift={s}
+                              roleLabel={
+                                selectedLeave.detail.affectedShiftList.length > 1
+                                  ? `Ca bị ảnh hưởng #${idx + 1}`
+                                  : undefined
+                              }
+                              onInspectDetail={openTicketShiftDetail}
+                            />
                           ))}
                         </div>
                       )}
@@ -3605,7 +3803,19 @@ export default function Requests() {
               </div>
 
               {/* Body — Unified TicketExplanationForm (D01, D03, D04, OB-02, B03, B07, C01, OB-08, HH-780 Q01–Q09) */}
-              <div className="p-5 overflow-y-auto">
+              <div className="p-5 overflow-y-auto space-y-3.5">
+                {activeCorrectionTicket.relatedShift && (
+                  <CompactShiftReferenceCard
+                    shift={{
+                      ...activeCorrectionTicket.relatedShift,
+                      date:
+                        (activeCorrectionTicket.relatedShift as any).date ||
+                        activeCorrectionTicket.date,
+                    }}
+                    roleLabel="Ca làm việc đang giải trình"
+                    onInspectDetail={openTicketShiftDetail}
+                  />
+                )}
                 <TicketExplanationForm
                   ticketId={activeCorrectionTicket.id}
                   ticketType={activeCorrectionTicket.type}
@@ -3857,44 +4067,40 @@ export default function Requests() {
                 {/* Related Shift Info Banner */}
                 {(() => {
                   const shift = backdatedTicket.relatedShift || availableShifts.find((s: any) => s.id === backdatedTicket.shiftId);
-                  const storeName = shift?.storeName || "HMK Nguyễn Trãi";
-                  const shiftName = shift?.shiftName || "Ca Sáng";
-                  const timeStr = shift?.timeStr || "08:00 - 15:00";
-                  const durationMinutes = shift?.scheduledDurationMinutes || 420;
+                  const durationMinutes = shift?.scheduledDurationMinutes || ((shift?.hours || 7) * 60);
                   const ratio = durationMinutes / 480;
                   const calcDays = ratio >= 0.875 ? 1.0 : Number(ratio.toFixed(2));
 
                   return (
-                    <div className="bg-primary/5 border border-primary/20 rounded-xl p-3.5 space-y-2.5">
-                      <div className="flex justify-between items-center">
-                        <span className="font-bold text-slate-900 text-sm">{formatDateDDMMYYYY(backdatedTicket.date)}</span>
-                        <span className="bg-primary/10 text-primary font-bold px-2 py-0.5 rounded text-[11px]">
-                          {shiftName}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2 text-slate-700">
-                        <div>
-                          <span className="text-gray-500 block text-[10px]">Thời lượng ca:</span>
-                          <span className="font-bold">{durationMinutes} phút ({timeStr})</span>
-                        </div>
-                        <div>
-                          <span className="text-gray-500 block text-[10px]">Cửa hàng:</span>
-                          <span className="font-bold">{storeName}</span>
-                        </div>
-                      </div>
-                      
-                      {backdatedLeaveType === "ANNUAL_LEAVE" ? (
-                        <div className="pt-2 border-t border-primary/20 flex items-center justify-between text-slate-900">
-                          <span>Quy đổi ngày phép tính toán:</span>
-                          <span className="font-bold text-sm text-primary bg-white px-2 py-0.5 rounded-md border border-primary/30">
-                            {calcDays} ngày ({durationMinutes}/480p)
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="pt-2 border-t border-primary/20 text-sky-800 text-[11px] font-medium">
-                          ℹ️ Nghỉ không lương không sử dụng quỹ phép năm.
-                        </div>
+                    <div className="space-y-2.5">
+                      {shift && (
+                        <CompactShiftReferenceCard
+                          shift={{
+                            ...shift,
+                            date: (shift as any).date || backdatedTicket.date,
+                          }}
+                          roleLabel="Ca làm việc chuyển sang nghỉ đột xuất"
+                          onInspectDetail={openTicketShiftDetail}
+                        />
                       )}
+                      <div className="bg-primary/5 border border-primary/20 rounded-xl p-3.5 space-y-2">
+                        <div className="flex justify-between items-center text-slate-700">
+                          <span className="text-gray-500 font-medium">Thời lượng vắng mặt theo ca:</span>
+                          <span className="font-bold text-slate-900 tabular-nums">{durationMinutes} phút</span>
+                        </div>
+                        {backdatedLeaveType === "ANNUAL_LEAVE" ? (
+                          <div className="pt-2 border-t border-primary/20 flex items-center justify-between text-slate-900">
+                            <span>Quy đổi ngày phép tính toán:</span>
+                            <span className="font-bold text-sm text-primary bg-white px-2 py-0.5 rounded-md border border-primary/30 tabular-nums">
+                              {calcDays} ngày ({durationMinutes}/480p)
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="pt-2 border-t border-primary/20 text-sky-800 text-[11px] font-medium">
+                            Nghỉ không lương không sử dụng quỹ phép năm.
+                          </div>
+                        )}
+                      </div>
                     </div>
                   );
                 })()}
@@ -4031,6 +4237,48 @@ export default function Requests() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* SHARED UNIFIED SHIFT DETAIL SHEET (SCREEN 04: MENU "YÊU CẦU" — STRICTLY READ-ONLY §9.5) */}
+      <UnifiedShiftDetailSheet
+        shift={inspectedTicketShift}
+        context="TICKET_REFERENCE"
+        onClose={() => setInspectedTicketShift(null)}
+        zIndexClass="z-[260]"
+        statusBadgeSlot={
+          <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200">
+            Chỉ xem (Tham chiếu từ yêu cầu)
+          </span>
+        }
+        contextSectionSlot={
+          inspectedTicketShift ? (
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3.5 space-y-2 text-[13px]">
+              <h4 className="text-[11px] font-bold tracking-wider text-slate-500 uppercase">
+                THÔNG TIN THAM CHIẾU TỪ YÊU CẦU
+              </h4>
+              {(inspectedTicketShift.assignedSkillTagId ||
+                inspectedTicketShift.requestedSkillTagId ||
+                inspectedTicketShift.skillTag) && (
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-[12px] font-medium text-slate-500">
+                    Vị trí / Kỹ năng
+                  </span>
+                  <span className="font-semibold text-slate-800 text-right">
+                    {resolveSkillLabel(
+                      inspectedTicketShift.assignedSkillTagId ||
+                        inspectedTicketShift.requestedSkillTagId ||
+                        inspectedTicketShift.skillTag ||
+                        ""
+                    )}
+                  </span>
+                </div>
+              )}
+              <p className="text-[12px] text-slate-500 leading-relaxed">
+                Thông tin ca làm việc được mở ở chế độ tra cứu chỉ đọc từ màn hình Yêu cầu. Đóng bảng này sẽ quay lại nguyên trạng phiếu đang xem.
+              </p>
+            </div>
+          ) : null
+        }
+      />
 
     </div>
   );
